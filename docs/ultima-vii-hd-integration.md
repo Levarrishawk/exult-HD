@@ -1,5 +1,18 @@
 # Ultima VII HD Remaster
 
+## Install Alpha 1 on another Windows PC
+
+Copy [Ultima-VII-HD-Remaster-Alpha-1-Setup.exe](../.hd-work/Ultima-VII-HD-Remaster-Alpha-1-Setup.exe) to a 64-bit Windows PC. This is a single unsigned offline installer. Leave at least 8 GB free on the installation drive after copying it.
+
+1. Install your English PC copies of The Black Gate with Forge of Virtue and Serpent Isle with The Silver Seed. Keep both installed.
+2. Run Setup. Check the two detected game folders or browse to the folders containing `STATIC`. Setup checks the expansion identities before writing the remaster.
+3. Choose a **new** writable folder, select the optional desktop shortcut and click **Install**. Setup prepares both local artwork caches. The default destination is under `%LOCALAPPDATA%`.
+4. Open the shortcut or run `Ultima-VII-HD.exe`. Both digital sound packs are included and selected automatically. The Black Gate uses `data/sqsfxbg.flx` with 117 effects. Serpent Isle uses `data/sqsfxsi.flx` with 137.
+
+The installer includes the native player and launchers, libraries, HD packs, selector, sound effects, two introduction movies and the Black Gate ending. It creates fresh, separate game and save directories. It excludes original retail archives, personal settings, saves, developer tools and prebuilt artwork caches. To remove it, back up the saves and settings, then remove the installed folder and its optional shortcut.
+
+The tested installer is 3,993,538,094 bytes. Its SHA-256 is `CAC4288380D7A88FF0B519E6EA6CE40A7F3B1544A142826D5D4FACF5E13E52A6`. Rebuilt executables can have different digests.
+
 ## Play on Windows
 
 Open [Ultima-VII-HD.exe](../.hd-work/Ultima-VII-HD/Ultima-VII-HD.exe) to select a game. The direct launchers [Play-Black-Gate.exe](../.hd-work/Ultima-VII-HD/Play-Black-Gate.exe) and [Play-Serpent-Isle.exe](../.hd-work/Ultima-VII-HD/Play-Serpent-Isle.exe) select Forge of Virtue and The Silver Seed explicitly and retain each game's intro and title menu. Use **Start New Game** for character creation. Use **Journey Onwards** after creating a game.
@@ -83,6 +96,36 @@ Updates prepare independent copies under `.hd-work/unified-next-*`. Prior compon
 Generation depends on local source art. BG starts with the existing pack to keep independent title and credits assets, runs `build.mjs` using the local portrait and UI masters, then builds the six imported Avatar sets from SI. SI uses `build-si.mjs` with the verified Trinsic pack and both original archives, preserving its palette, pixel, origin, transparency and remap checks. Neither generation step updates a standalone pack. See [the BG source notes](trinsic-hd-pilot.md) and [SI source notes](serpent-isle-hd.md).
 
 Both generators ran in separate directories for this integration. SI's original manifest files matched exactly. The BG world manifest had 44 rows in different positions, with identical registrations and options after sorting. All other BG manifest files matched. A sample of 419 SI PNGs showed eight encoding differences with identical decoded pixels. The BG sampling exposed the older carved furniture issue. The BG team confirmed the existing `furniture.mjs` fix for the 8× input coordinates. On staging, only the affected 21 slots with roughly quarter-area coverage are drawn again using that brush. All 42 resulting indexed and full-color files matched a clean generation byte for byte. The new check measures painted coverage over visible source pixels. No standalone image was overwritten.
+
+## Alpha 1 integration and packaging
+
+The [Black Gate review](black-gate-alpha-1.md) supplies 135 revised frames for party poses, weapons, spell effects and Forge carvings. The [Serpent Isle handoff](serpent-isle-alpha1.md) supplies 175 regular portraits, 78 interface frames and 212 screen frames, plus the loading and credits atlases. Keep the two review directories under `.hd-work`. The integration tool checks their fingerprints, registrations, dimensions and distinct keys before building each cache. Serpent Isle's interface generator runs **before** the reviewed overlay.
+
+The player now loads Serpent Isle's title and menu labels, six Avatar choices and name lettering, scrolling credits and quotes, and the 96-step loading palette. The spellbook restores the live blue runes on Create Soul Prism. The two original full-screen composites for Arcadion and the Guardian remain Classic. They are outside the regular portrait set.
+
+For a new release candidate, build from the installed unified packs. Replace the example stage name with the directory name printed by the staging command. Run from PowerShell with the local tools configured as above. Stop on any failed check.
+
+```powershell
+node tools/hd/unified-build.mjs
+node tools/hd/unified.mjs alpha1
+$candidate = 'alpha1-stage-XXXXXX'
+$env:HD_STAGE = $candidate
+node tools/hd/unified.mjs test
+node tools/hd/unified-probe.mjs
+node tools/hd/unified-probe.mjs --run --alpha1
+Remove-Item Env:HD_STAGE
+node tools/hd/unified.mjs promote-alpha1 $candidate
+node tools/hd/unified.mjs validate
+node tools/hd/package-alpha1.mjs
+```
+
+Promotion replaces the player, three launchers and both packs together. The previous files go to `.hd-work/unified-history`. Existing data, movies, configuration and save directories stay in place. To package a verified candidate before promotion, run the packaging command while `HD_STAGE` still names that candidate. The compiler uses the same MSYS2 UCRT64 toolchain as the player. The setup program verifies the embedded payload, unpacks to a temporary sibling of the target, creates a new configuration and compiles caches against the installed PNGs before renaming the folder.
+
+For an isolated installer test, run the setup executable with `--install-test` and three quoted, absolute paths in order, for The Black Gate, Serpent Isle and a new destination. This mode exercises the dialog and installer worker with no desktop shortcut. For a test destination under `.hd-work`, run `./tools/hd/unified-smoke.ps1 -Stage 'Alpha 1 final check' -Menu -RequireCache -Sfx -DefaultAudio` with the matching folder name. This checks the packaged sound selections without overriding the audio configuration.
+
+The integrated build passed [68 checks](../.hd-work/alpha1-live-checks.log). The [clean installation test](../.hd-work/alpha1-installed.log) opened both digital sound packs with the shipped settings and loaded 18,723 BG and 21,066 SI frames from the locally generated caches with zero skips. The executables, libraries, movies and FLX files matched the live player byte for byte. Setup rejected swapped game folders and an occupied destination. The test used a fresh folder on the build machine with virtual audio output and disabled shortcut creation.
+
+The [Alpha 1 probe](../.hd-work/alpha1-extra-play.log) verified the [SI menu](../.hd-work/unified-scenes-7pQsvZ/si-title.png), six [creation choices](../.hd-work/unified-scenes-7pQsvZ/si-create-0.png), 175 regular SI portrait registrations, 2,906 live [rune samples](../.hd-work/unified-scenes-7pQsvZ/si-soul-prism.png) and both digital effects mixers. The earlier BG frame warning was traced to the map terrain loader requesting frame 8 of shape 48, which has five frames. The same warning occurred before this update. The SI map survey reported five type-zero egg warnings, also present in the earlier survey. These checks use scripted scenes and separate test saves. They do not cover complete quest playthroughs.
 
 ## Alpha 1 performance
 

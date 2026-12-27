@@ -3,17 +3,16 @@
 // No profiles, game data, development paths, saves or machine-specific caches.
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-import {openSync,closeSync,readFileSync,writeFileSync,statSync,readdirSync,writeSync,createReadStream,renameSync,existsSync} from 'node:fs';
+import {openSync,closeSync,readFileSync,writeFileSync,statSync,readdirSync,writeSync,createReadStream,renameSync} from 'node:fs';
 import {join,resolve,delimiter} from 'node:path';
 import {zstdCompress,constants} from 'node:zlib';
 import {promisify} from 'node:util';
 import assert from 'node:assert/strict';
-import {verifyLaunchers,verifyGui,launchers} from './unified-launchers.mjs';
-import {alpha1} from './unified-alpha1.mjs';
+import {launchers} from './unified-launchers.mjs';
 
 const root=resolve(import.meta.dirname,'../..'),work=join(root,'.hd-work');
 const stage=join(work,process.env.HD_STAGE??'Ultima-VII-HD');
-const build=join(work,'unified-build'),msys=resolve(process.env.HD_MSYS??join(work,'msys64'));
+const build=resolve(process.env.HD_BUILD??join(work,'unified-build')),msys=resolve(process.env.HD_MSYS??join(work,'msys64'));
 const raw=join(build,'alpha1.payload'),stub=join(build,'setup-stub.exe');
 const target=join(work,'Ultima-VII-HD-Remaster-Alpha-1-Setup.exe');
 const common={cwd:root,windowsHide:true,stdio:'inherit',env:{...process.env,PATH:[join(msys,'ucrt64/bin'),join(msys,'usr/bin'),process.env.PATH].join(delimiter)}};
@@ -24,9 +23,11 @@ const hash=b=>createHash('sha256').update(b).digest('hex');
 const compress=promisify(zstdCompress);
 const options={params:{[constants.ZSTD_c_compressionLevel]:7,[constants.ZSTD_c_checksumFlag]:1}};
 async function payload() {
-    verifyGui(join(stage,'Exult.exe'));verifyLaunchers(stage);
-    for(const [id,name] of [['bg','black-gate'],['si','serpent-isle']])
-        alpha1(work,id,join(stage,'packs',name),true);
+    // Require both Alpha 1 overlays. Validation checks the individual WAV
+    // entries, archive hashes and game bindings for both digital sound banks.
+    for(const name of ['black-gate','serpent-isle'])
+        assert(statSync(join(stage,'packs',name,'alpha1.txt')).isFile());
+    execFileSync(process.execPath,[join(root,'tools/hd/unified.mjs'),'validate'],common);
     const files=new Map(),seen=new Map(),queue=[];
     let size=0,parts=[],length=0,total=0,duplicates=0;
     const digest=createHash('sha256'),out=openSync(raw,'w');
@@ -73,6 +74,7 @@ async function payload() {
         await tree(dir);await flush();while(queue.length)await drain();
         console.log(dir,files.size,'items',size,'compressed,',duplicates,'duplicate bytes saved');
     }
+    for(const bank of ['data/sqsfxbg.flx','data/sqsfxsi.flx'])assert(files.has(bank),bank);
     for(const movie of ['black-gate/bg-intro','black-gate/bg-endgame','serpent-isle/si-intro']) {
         const name='cinematics/'+movie+'.mp4',file=join(stage,name),n=statSync(file).size;
         assert(n>0 && n<2**31);

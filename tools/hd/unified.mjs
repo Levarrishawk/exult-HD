@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// node tools/hd/unified.mjs stage | engine | exe | launchers | app | menu | cache [bg|si] | bg | si | movies | validate | test | rollback
+// node tools/hd/unified.mjs stage | alpha1 | promote-alpha1 <folder> | engine | exe | launchers | app | menu | cache [bg|si] | bg | si | movies | validate | test | rollback
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -290,13 +290,17 @@ function update() {
         const pack=join(next,g.path);
         tree(!all && source?resolve(source):g.original,pack);
         verifyPack(g,pack,g.installed);
+        const suppliedAlpha=!!source && !all && existsSync(join(pack,'alpha1.txt'));
+        if(suppliedAlpha)alpha1(work,g.id,pack,true);
         if (g===bg) checkCarvings(bg.game,pack,true);
         if (g===si) {
             const peers=all?join(next,bg.path):bg.installed;
             const flx=join(all?next:stage,'data/exult.flx');
             sharedMaterials(bg,si,peers,pack);
             verifyMaterials(pack);
-            buildInterface(si.game,peers,pack,flx);
+            // A complete supplied Alpha 1 pack already has hand-painted
+            // spellbook and panel replacements over the shared interface.
+            if(!suppliedAlpha)buildInterface(si.game,peers,pack,flx);
             verifyInterface(si.game,pack,flx);
         }
         if(!source || all)alpha1(work,g.id,pack);

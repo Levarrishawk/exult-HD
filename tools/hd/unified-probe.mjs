@@ -54,8 +54,24 @@ if (!process.argv.includes('--run')) {
         ['game->show_menu(arg_nomenu)','game->show_menu(!(SDL_getenv("HD_TEST_ALPHA") && GAME_SI))'],
         ['\t\tHandle_events();',read(join(import.meta.dirname,'unified-probe.inc'))]
     ]);
+    // Record the requesting shape and relative call sites on invalid frame
+    // reads. Resolve the offsets against the test binary, never the player.
+    patch('shapes/vgafile.cc','check-vga',[
+        ['#include "palette.h"','#include "palette.h"\n#include <fstream>\n#include <windows.h>'],
+        ['return store_frame(std::move(frame), framenum);',String.raw`if (framenum < 0 || size_t(framenum) >= frames.size()) {
+            std::ofstream out("shape-trace.txt",std::ios::app);
+            out << shapenum << " frame " << framenum << " of " << frames.size() << std::hex;
+            void* calls[16]{};
+            const auto count=CaptureStackBackTrace(0,16,calls,nullptr);
+            for (int i=0;i<count;++i)
+                out << ' ' << reinterpret_cast<uintptr_t>(calls[i])-reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            out << std::endl;
+        }
+        return store_frame(std::move(frame), framenum);`]
+    ]);
     patch('menulist.cc','check-menu',[
-        ['#include "menulist.h"','#include "menulist.h"\n#include <fstream>'],
+        ['#include "menulist.h"','#include "menulist.h"\n#include <fstream>\nbool test_menu_frame=false;'],
+        ['// redraw mouse if visible','if (test_menu_frame) return 1;\n        // redraw mouse if visible'],
         ['while (SDL_PollEvent(&event)) {',String.raw`static bool pressed = false;
         if (!pressed) {
             const bool second = std::ifstream("switch.test").good();
@@ -117,6 +133,10 @@ if (!process.argv.includes('--run')) {
         const bool survey=GAME_SI && SDL_getenv("HD_TEST_ALPHA");
         if(survey) {
             if(!menushapes.get_shape(2,0)->get_detail() || !menushapes.get_shape(25,1)->get_detail()) std::_Exit(32);
+            extern bool test_menu_frame;
+            test_menu_frame=true;
+            menu->handle_events(gwin);
+            test_menu_frame=false;
             gwin->show(true);
             (${capture})(gwin->get_win()->get_screen_window(),"si-title");
             if (++visit>2) std::_Exit(33);
@@ -157,8 +177,8 @@ if (!process.argv.includes('--run')) {
                 if (SDL_getenv("HD_TEST_ALPHA") && ++shown==16) (${capture})(screen_window,"loading");`]
     ]);
     writeFileSync(join(build,'check.mak'),['include Makefile.mingw',
-        'Probe.exe: check-main.o check-menu.o check-media.o check-weather.o check-output.o check-game.o check-si.o check-rolls.o',
-        '\t$(CXX) $(LDFLAGS) -o $@ $^ $(filter-out exult.o menulist.o win32/intro_movie.o gamerend.o imagewin/imagewin.o game.o gamemgr/sigame.o txtscroll.o,$(OBJS)) $(LIBS)',''].join('\n'));
+        'Probe.exe: check-main.o check-menu.o check-media.o check-weather.o check-output.o check-game.o check-si.o check-rolls.o check-vga.o',
+        '\t$(CXX) $(LDFLAGS) -o $@ $^ $(filter-out exult.o menulist.o win32/intro_movie.o gamerend.o imagewin/imagewin.o game.o gamemgr/sigame.o txtscroll.o shapes/vgafile.o,$(OBJS)) $(LIBS)',''].join('\n'));
     execFileSync(join(msys,'usr/bin/make.exe'),['-s','-j3','-f','check.mak','HD_REMASTER=1','OPT_LEVEL=-O2','WARNINGS=-Wall','Probe.exe'],
         {cwd:build,env,windowsHide:true,stdio:'inherit'});
 } else {

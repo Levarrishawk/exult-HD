@@ -3,7 +3,8 @@
 // Resolve the six clothed Avatar imports by SI archive number. Never bake a
 // transient high BG shape number into the pack. All PNGs remain local.
 import assert from 'node:assert/strict';
-import {readFileSync as read,writeFileSync,mkdirSync} from 'node:fs';
+import {readFileSync as read,writeFileSync,mkdirSync,existsSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {inflateSync} from 'node:zlib';
 import {decodeFrame,flex,layout,fingerprint} from './pack-io.mjs';
@@ -11,6 +12,20 @@ import {decodeCompanion} from './test-image-utils.mjs';
 const [game,si,bg,dest,flag]=process.argv.slice(2);
 assert(game&&si&&bg&&dest&&(!flag||flag==='--check'),'Expected SI game, SI pack, BG pack and output directory');
 const check=flag==='--check';
+// The imported blond bodies use the two BG defaults at runtime. Their
+// registrations still match SI, but Alpha 1 repainted 52 poses in BG.
+const reviewed=new Map();
+if(check && existsSync(join(bg,'alpha1.txt'))){
+    const csv=join(import.meta.dirname,'../../.hd-work/bg-alpha1-review/verified.csv');
+    for(const row of read(csv,'utf8').trim().split(/\r?\n/)){
+        const [file,,changedAlpha,ix,rgb]=row.split(',');
+        if(!/^(721|989)_\d+\.png$/.test(file))continue;
+        assert.equal(changedAlpha,'0',file);
+        reviewed.set(file,[ix,rgb]);
+    }
+    assert.equal(reviewed.size,52);
+}
+let revised=0;
 const shapes=read(join(game,'STATIC','SHAPES.VGA'));
 function manifest(root,game){
     const [header,,...lines]=read(join(root,'frames.txt'),'utf8').trim().split(/\r?\n/);
@@ -49,8 +64,19 @@ for(let id=1024;id<=1029;id++){
         if(alias){
             const ref=alias+'_'+n;
             assert.deepEqual(target.get(ref),fields,ref);
-            assert(read(join(bg,ref+'.png')).equals(png),ref);
-            assert(read(join(bg,'color',ref+'.png')).equals(color),ref);
+            const body=read(join(bg,ref+'.png')),paint=read(join(bg,'color',ref+'.png'));
+            const hashes=reviewed.get(ref+'.png');
+            if(hashes){
+                assert.deepEqual([body,paint].map(b=>createHash('sha256').update(b).digest('hex')),hashes,ref);
+                const other=decodeCompanion(paint,ref);
+                assert.deepEqual([other.w,other.h],[art.w,art.h],ref);
+                for(let y=0;y<art.h;y++)for(let x=0;x<art.w;x++)
+                    assert.equal(other.pixel(x,y)&255,art.pixel(x,y)&255,ref+' coverage');
+                ++revised;
+            }else{
+                assert(body.equals(png),ref);
+                assert(paint.equals(color),ref);
+            }
         }else{
             output.set('avatar'+key+'.png',png);
             output.set('color/avatar'+key+'.png',color);
@@ -65,5 +91,6 @@ for(const [name,data] of output){
     if(!check)writeFileSync(path,data);
     assert(read(path).equals(data),path);
 }
-console.log((check?'Verified':'Built')+' 192 poses for six imported Avatars, including 64 exact matches to the two default bodies.');
+assert.equal(revised,reviewed.size);
+console.log((check?'Verified':'Built')+' 192 poses for six imported Avatars, including '+(64-revised)+' exact matches and '+revised+' reviewed BG poses.');
 

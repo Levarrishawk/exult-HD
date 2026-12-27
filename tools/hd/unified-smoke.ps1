@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Disposable portable profiles. Never launch against the player's save paths.
 [CmdletBinding()]
-param([switch]$Baseline, [switch]$Reload, [switch]$Menu, [switch]$Sfx,
+param([switch]$Baseline, [switch]$Reload, [switch]$Menu, [switch]$Sfx, [switch]$DefaultAudio,
       [switch]$NoCache, [switch]$RequireCache, [switch]$VerifyCache,
       [ValidateSet('bg','si','both','menu')][string]$Game = 'both',
       [string]$Stage = 'Ultima-VII-HD')
@@ -28,13 +28,15 @@ function Invoke-ProfileTest($id, $source, $configName, $flag, $identity, $key) {
         $node.InnerText = (Resolve-Path -LiteralPath (Join-Path $base $node.InnerText)).Path.Replace('\','/')
     }
     $xml.config.gameplay.skip_splash = 'yes'
-    $audio = $xml.SelectSingleNode('/config/audio')
-    if (!$audio) { $audio = $xml.DocumentElement.AppendChild($xml.CreateElement('audio')) }
-    $enabled = $audio.SelectSingleNode('enabled')
-    if (!$enabled) { $enabled = $audio.AppendChild($xml.CreateElement('enabled')) }
-    $enabled.InnerText = 'no'
-    if ($Sfx) {
-        $audio.InnerXml = '<enabled>yes</enabled><effects><enabled>yes</enabled><midi>no</midi></effects><midi><enabled>no</enabled></midi>'
+    if (!$DefaultAudio) {
+        $audio = $xml.SelectSingleNode('/config/audio')
+        if (!$audio) { $audio = $xml.DocumentElement.AppendChild($xml.CreateElement('audio')) }
+        $enabled = $audio.SelectSingleNode('enabled')
+        if (!$enabled) { $enabled = $audio.AppendChild($xml.CreateElement('enabled')) }
+        $enabled.InnerText = 'no'
+        if ($Sfx) {
+            $audio.InnerXml = '<enabled>yes</enabled><effects><enabled>yes</enabled><midi>no</midi></effects><midi><enabled>no</enabled></midi>'
+        }
     }
     $settings = [Xml.XmlWriterSettings]::new()
     $settings.Encoding = [Text.UTF8Encoding]::new($false)

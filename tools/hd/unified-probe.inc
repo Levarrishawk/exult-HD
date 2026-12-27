@@ -104,6 +104,22 @@
 		panel->select_spell(16);
 		gwin->paint();
 		grab("bookmark");
+		if (GAME_SI && SDL_getenv("HD_TEST_ALPHA")) {
+			panel->change_page(1);
+			panel->select_spell(27);
+			gwin->paint();
+			auto* prism = ShapeID(31, 3, SF_GUMPS_VGA).get_shape();
+			if (!prism || !prism->get_detail()) std::_Exit(38);
+			int runes = 0;
+			for (const auto& cell : prism->get_detail()->samples) {
+				for (const auto ink : cell.pixels) {
+					if (ink >= 224 && ink <= 231) ++runes;
+				}
+			}
+			trace << "SI Soul Prism live rune samples " << runes << std::endl;
+			if (runes < 42) std::_Exit(39);
+			grab("soul-prism");
+		}
 		gwin->get_gump_man()->close_all_gumps();
 	}
 	{
