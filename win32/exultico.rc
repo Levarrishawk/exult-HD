@@ -29,7 +29,13 @@ IDI_MANIFEST            RT_MANIFEST             "exult.exe.manifest"
 
 // Icon with lowest ID value placed first to ensure application icon
 // remains consistent on all systems.
+#ifdef EXULT_HD_REMASTER
+#define EXULT_PRODUCT "Ultima VII HD Remaster\0"
+IDI_ICON1               ICON    DISCARDABLE     "ultima-vii-hd.ico"
+#else
+#define EXULT_PRODUCT "Exult Ultima VII Engine\0"
 IDI_ICON1               ICON    DISCARDABLE     "exult.ico"
+#endif
 
 #ifndef _MAC
 /////////////////////////////////////////////////////////////////////////////
@@ -55,12 +61,12 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             //VALUE "CompanyName", "The Exult Team\0"
-            VALUE "FileDescription", "Exult Ultima VII Engine\0"
+            VALUE "FileDescription", EXULT_PRODUCT
             VALUE "FileVersion", "1.13.1git\0"
             VALUE "InternalName", "Exult\0"
             VALUE "LegalCopyright", "Copyright © 1998-2025\0"
             VALUE "OriginalFilename", "Exult.exe\0"
-            VALUE "ProductName", "Exult Ultima VII Engine\0"
+            VALUE "ProductName", EXULT_PRODUCT
             VALUE "ProductVersion", "1.13.1git\0"
         END
     END

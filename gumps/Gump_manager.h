@@ -38,6 +38,7 @@
 #endif    // __GNUC__
 
 #include "font.h"
+#include "hd_glyphs.h"
 #include "imagebuf.h"
 #include "shapeid.h"
 
@@ -111,6 +112,10 @@ public:
 	// Render a single gump into its own overlay layer (used for the gump
 	// currently being dragged, which lives outside the open-gump list).
 	void render_gump_to_layer(Gump* g, int z);
+	void prepare_paperdoll_layer(int shape, int frame);
+	void prepare_gump_layer(int shape, int frame);
+	void prepare_chart(int shape, int frame);
+	Hd_glyphs::Scope prepare_reading_layer(Gump* panel, int font);
 	// Render one part of a gump (part 0 uses render_layer, part 1 uses
 	// render_layer2). HUD gumps with >1 part anchor each part to its own edge.
 	void render_gump_part_to_layer(Gump* g, int z, int part, bool is_hud);

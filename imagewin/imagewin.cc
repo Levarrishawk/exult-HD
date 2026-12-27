@@ -29,18 +29,31 @@ Boston, MA  02111-1307, USA.
 #endif
 
 #include "imagewin.h"
+#include "hd_lightmap.h"
+#include "hd_fire.h"
+#include "hd_wilderness.h"
+#include "hd_cavern.h"
+#include "hd_rows.h"
+#include "hd_water.h"
+#include "hd_mist.h"
+#include "hd_lightning.h"
+#include "hd_loading.h"
+#include "hd_setup.h"
 
 #include "BilinearScaler.h"
 #include "Configuration.h"
 #include "PointScaler.h"
 #include "common_types.h"
 #include "exceptions.h"
+#include "game.h"
+#include "gameclk.h"
 #include "gamewin.h"
 #include "ibuf8.h"
 #include "istring.h"
 #include "items.h"
 #include "manip.h"
 #include "mouse.h"
+#include "palette.h"
 #include "perf.h"
 #include "scale_scalefx.h"
 #include "scalefx_gpu.h"
@@ -588,10 +601,12 @@ void Image_window::create_surface(unsigned int w, unsigned int h) {
 		// probably can't run
 		scaler = point;
 		if (!try_scaler(w, h)) {
-			throw exult_exception("Failed to creat Display Sorfaces");
+			throw exult_exception("Failed to create display surfaces");
 		}
 	}
+}
 
+void Image_window::bind_world_buffer() {
 	ibuf->width  = draw_surface->w;
 	ibuf->height = draw_surface->h;
 
@@ -606,6 +621,301 @@ void Image_window::create_surface(unsigned int w, unsigned int h) {
 	ibuf->bits     = static_cast<unsigned char*>(draw_surface->pixels) - get_start_x() - get_start_y() * ibuf->line_width;
 	// Scaler guardband is in effect
 	ibuf->bits += guard_band + ibuf->line_width * guard_band;
+	enable_world_detail(detail_loaded);
+}
+
+void Image_window::enable_world_detail(bool enabled) {
+	detail_presented = false;
+	if (!detail_loaded) {
+		detail_visible = enabled;
+	}
+	detail_loaded = enabled;
+	if (enabled) {
+		for (auto& layer : layers) {
+			if (layer && layer->buf) {
+				layer->buf->track_text();
+			}
+		}
+	}
+	ibuf->hd.reset();
+	// The source artwork has its own sample resolution. The configured
+	// scaler is still used for Classic and unpainted scenes.
+	if (enabled && draw_surface && ibuf->depth == 8
+		&& ensure_world_textures(get_full_width() * Hd_cell::scale, get_full_height() * Hd_cell::scale)) {
+		ibuf->hd = std::make_unique<Hd_plane>(
+				static_cast<unsigned char*>(draw_surface->pixels), size_t(draw_surface->pitch) * draw_surface->h);
+	}
+}
+
+bool Image_window::toggle_world_detail() {
+	if (!ibuf->hd || scene_mode) {
+		return false;
+	}
+	detail_visible = !detail_visible;
+	mark_all_layers_dirty();
+	auto clip = ibuf->SaveClip();
+	ibuf->clear_clip();
+	show();
+	return true;
+}
+
+// A mouse-only update needs all visible overlays, but the underlying world
+// is already in the renderer's accumulation texture, without the old cursor.
+bool Image_window::present_cursor() {
+	if (!detail_presented || !using_world_detail() || !ready() || guardband_paint_active || Hd_loading::current) {
+		return false;
+	}
+	SDL_FRect full{0, 0, float(get_full_width() * Hd_cell::scale), float(get_full_height() * Hd_cell::scale)};
+	return UpdateRect(nullptr, &full, false, true);
+}
+
+// Resolve the indexed world once, after the last painter and before the UI.
+// The same palette drives classic pixels and every detail sample, including
+// rotations, fades, gamma and time of day. Never repaint the simulation.
+bool Image_window::show_detail() {
+	constexpr int k = Hd_cell::scale;
+	const int width = get_full_width();
+	const int height = get_full_height();
+	const auto* palette = SDL_GetSurfacePalette(draw_surface);
+	const auto* format = SDL_GetPixelFormatDetails(screen_texture->format);
+	if (!palette || palette->ncolors < 256 || !format || format->bytes_per_pixel != 4
+			|| width * k > screen_texture->w || height * k > screen_texture->h) {
+		return false;
+	}
+	Hd_lighting lighting(palette->colors);
+	const auto* start = ibuf->bits + get_start_y() * ibuf->line_width + get_start_x();
+	const auto rain_ticks = SDL_GetTicks();
+	// A stationary camera can receive many palette updates between paints.
+	// Read the live clock without advancing it or invalidating the map.
+	auto* game = Game_window::get_instance();
+	double minutes = -1;
+	int day = -1;
+	bool ordinary_palette = false;
+	const bool environment = hd_environment.enabled;
+	if (environment && game && game->get_clock() && hd_world_lights.matches(width, height)
+		&& !game->is_in_dungeon() && !game->in_infravision() && !game->is_special_light()) {
+		const auto* clock = game->get_clock();
+		minutes = clock->get_hour() * 60 + clock->get_minute() + double(clock->get_ticks()) / ticks_per_minute;
+		if (game->get_pal() && !game->get_pal()->is_faded_out()) {
+			// Interpolated palettes are applied directly to the surface.
+			// The stored palette can still be the preceding daytime one.
+			switch (game->get_pal()->get_palette_index()) {
+			case PALETTE_DAY: case PALETTE_NIGHT: case PALETTE_DUSK: case PALETTE_CANDLE: case PALETTE_SINGLE_LIGHT:
+			case PALETTE_MANY_LIGHTS: case PALETTE_OVERCAST: case PALETTE_FOG:
+				ordinary_palette = true;
+				if (hd_world_lights.geometry.outdoors()) day = clock->get_day();
+				break;
+			default: break;
+			}
+		}
+	}
+	const bool underground = environment && game && game->is_in_dungeon();
+	// SI's scripted palettes and magical scenes must not acquire Britannia's
+	// celestial cycle. Sample only normal daylight and dungeon light tiers.
+	const bool natural = environment && (GAME_BG || ordinary_palette ||
+		(underground && game->get_pal() && !game->get_pal()->is_faded_out() &&
+		 !game->is_special_light() && !game->in_infravision() &&
+		 (game->get_pal()->get_palette_index() == PALETTE_NIGHT ||
+		  game->get_pal()->get_palette_index() == PALETTE_CANDLE ||
+		  game->get_pal()->get_palette_index() == PALETTE_SINGLE_LIGHT ||
+		  game->get_pal()->get_palette_index() == PALETTE_MANY_LIGHTS)));
+	const int overcast = natural ? hd_clouds.advance(rain_ticks, width, height) : 0;
+	Hd_atmosphere sky(lighting, natural, minutes, overcast, GAME_BG ? day : -1, hd_mist.foggy());
+	hd_world_lights.geometry.update_sun(minutes, sky.low_sun());
+	const auto white = lighting.curve[239];
+	const bool cover = natural && hd_clouds.prepare(rain_ticks, width, height, hd_world_lights.geometry, sky,
+												   hd_interior.cutaway());
+	const bool cloudy = cover && !hd_interior.cutaway();
+	const bool interior = natural && hd_interior.prepare(rain_ticks, width, height, hd_world_lights.geometry, sky,
+														cover ? &hd_clouds : nullptr);
+	const bool wet = sky.enabled() && hd_rain.prepare(
+			ibuf->hd->at(start), ibuf->line_width, width, height, hd_world_lights.geometry, rain_ticks,
+			std::max({white.r, white.g, white.b}));
+	// Use the engine's final underground light tier. Special vision,
+	// scripted palettes, hit flashes and spells keep their own colors.
+	bool normal = natural && game && game->get_pal() && hd_world_lights.matches(width, height)
+				  && sky.enabled() && !game->get_pal()->is_faded_out()
+				  && !game->is_special_light() && !game->in_infravision();
+	auto level = Hd_cavern::outside;
+	if (normal && underground) {
+		switch (game->get_pal()->get_palette_index()) {
+		case PALETTE_NIGHT: level = Hd_cavern::dark; break;
+		case PALETTE_CANDLE: level = Hd_cavern::candle; break;
+		case PALETTE_SINGLE_LIGHT: level = Hd_cavern::single; break;
+		case PALETTE_MANY_LIGHTS: level = Hd_cavern::many; break;
+		default: normal = false; break;
+		}
+	}
+	const bool contact = normal && (underground || ordinary_palette);
+	const Hd_lightmap lights(ibuf->hd->at(start), ibuf->line_width, width, height, lighting,
+							 sky.enabled() ? &sky : nullptr, SDL_GetTicks(), &hd_world_lights, wet ? &hd_rain : nullptr,
+							 cloudy ? &hd_clouds : nullptr, interior ? &hd_interior : nullptr, contact);
+	const bool mist = natural && hd_mist.prepare(ibuf->hd->at(start), ibuf->line_width, width, height,
+			hd_world_lights.geometry, sky, lights, rain_ticks, std::max({white.r, white.g, white.b}));
+	const bool lightning = natural && hd_lightning.prepare(rain_ticks, width, height, hd_world_lights.geometry,
+			hd_mist, sky, std::max({white.r, white.g, white.b}));
+	sky.ambient(lighting);
+	hd_cavern.grade(lighting, level, std::max({white.r, white.g, white.b}), rain_ticks, normal);
+	const bool local_fields = normal && hd_cavern.prepare(ibuf->hd->at(start), ibuf->hd->samples_at(start),
+			ibuf->line_width, width, height, hd_world_lights.geometry, lights, rain_ticks,
+			!hd_world_lights.emitters().empty(), sky.emission(180) * 256 / 180);
+	const bool cavern = underground && local_fields;
+	std::array<SDL_Color, 256> world;
+	std::copy_n(palette->colors, world.size(), world.begin());
+	sky.grade_indexed(world.data(), lighting, cavern || hd_cavern.transitioning());
+	if (cavern) world[0] = {0, 0, 0, 255};
+	const bool water = natural && (!underground || cavern) && hd_water.prepare(ibuf->hd->at(start), ibuf->hd->samples_at(start),
+			ibuf->line_width, width, height, sky, lights, hd_world_lights.geometry, lighting, world.data(),
+			rain_ticks, hd_rain.raining(), lightning ? hd_lightning.brightness() : 0,
+			std::max({white.r, white.g, white.b}));
+	// Most desktops already store the color channels as 0xRRGGBB. Avoid
+	// a format conversion call for every HD sample on these textures.
+	const bool rgb888 = format->format == SDL_PIXELFORMAT_XRGB8888 || format->format == SDL_PIXELFORMAT_ARGB8888;
+	const Uint32 black = SDL_MapRGB(format, nullptr, 0, 0, 0);
+	Uint32 colors[256];
+	Uint32 indexed_world[256];
+	for (int i = 0; i < 256; ++i) {
+		const auto c = palette->colors[i];
+		colors[i] = SDL_MapRGB(format, nullptr, c.r, c.g, c.b);
+		indexed_world[i] = SDL_MapRGB(format, nullptr, world[i].r, world[i].g, world[i].b);
+	}
+	SDL_Rect rect{0, 0, width * k, height * k};
+	void* pixels;
+	int pitch;
+	if (!SDL_LockTexture(screen_texture, &rect, &pixels, &pitch)) {
+		return false;
+	}
+	const auto draw_row = [&](int y) {
+		const auto* row = start + y * ibuf->line_width;
+		const auto* cells = ibuf->hd->at(row);
+		const auto* samples = ibuf->hd->samples_at(row);
+		// Environment membership is constant across a logical pixel. Resolve it
+		// once, then shade the four output rows while its samples are hot.
+		auto* first = static_cast<Uint8*>(pixels) + k * y * pitch;
+		for (int x = 0; x < width; ++x) {
+			const bool illuminated = cells[x].valid && lights.active(x, y);
+			const bool direct = illuminated && lights.direct(x, y);
+			const bool liquid = water && hd_water.covers(x, y);
+			const bool rock = local_fields && hd_cavern.affects(x, y);
+			const bool reflect = direct || lightning || (rock && hd_cavern.reflects(x, y));
+			const int cloud = cloudy && !cells[x].glow ? hd_clouds.tint(x, y) : 0;
+			const bool indoors = interior && !cells[x].glow && hd_interior.shade(x, y);
+			for (int v = 0; v < k; ++v) {
+				auto* dst = reinterpret_cast<Uint32*>(first + v * pitch) + x * k;
+				const auto paint = [&](int u, Hd_lighting::Color c, Hd_lighting::Color pigment) {
+					if (cloud) {
+						c = Hd_clouds::filter(c, cloud);
+					}
+					if (indoors) {
+						c = hd_interior.apply(x, y, u, v, c);
+					}
+					if (illuminated) {
+						c = lights.apply(x, y, u, v, c, pigment);
+					}
+					if (liquid) {
+						c = hd_water.apply(x, y, u, v, c, cavern);
+					}
+					if (rock) {
+						c = hd_cavern.apply(x, y, u, v, c, pigment);
+					}
+					if (wet) {
+						c = hd_rain.apply(x, y, u, v, c);
+					}
+					if (mist) {
+						c = hd_mist.apply(x, y, c);
+					}
+					if (lightning) {
+						c = hd_lightning.apply(x, y, u, v, c, pigment, wet ? &hd_rain : nullptr);
+					}
+					dst[u] = rgb888 ? black | (Uint32(c.r) << 16) | (Uint32(c.g) << 8) | Uint32(c.b)
+									: SDL_MapRGB(format, nullptr, c.r, c.g, c.b);
+				};
+				const auto indexed = [&](int u, int index) {
+					if (illuminated || wet || mist || lightning || liquid || cloud || indoors || rock) {
+						const auto c = world[index];
+						paint(u, {c.r, c.g, c.b}, Hd_atmosphere::pigment(index, world.data()));
+					} else {
+						dst[u] = indexed_world[index];
+					}
+				};
+				if (cells[x].sampled) {
+					constexpr int s = Hd_samples::side;
+					const auto* p = samples[x].pixels.data() + 2 * v * s;
+					for (int u = 0; u < k; ++u, p += 2) {
+						if (p[0] == p[1] && p[0] == p[s] && p[0] == p[s + 1]) {
+							if (p[0] < 256) {
+								indexed(u, p[0]);
+							} else {
+								const auto color = lighting.resolve(p[0], world.data());
+								paint(u, color, reflect ? Hd_atmosphere::reflectance(p, s, palette->colors) : color);
+							}
+							continue;
+						}
+						const auto a = lighting.resolve(p[0], world.data());
+						const auto b = lighting.resolve(p[1], world.data());
+						const auto c = lighting.resolve(p[s], world.data());
+						const auto d = lighting.resolve(p[s + 1], world.data());
+						const auto avg = [](int sum) { return static_cast<unsigned char>((sum + 2) / 4); };
+						const Hd_lighting::Color color{avg(a.r + b.r + c.r + d.r), avg(a.g + b.g + c.g + d.g), avg(a.b + b.b + c.b + d.b)};
+						const auto pigment = reflect ? Hd_atmosphere::reflectance(p, s, palette->colors) : color;
+						paint(u, color, pigment);
+					}
+				} else if (cells[x].valid) {
+					for (int u = 0; u < k; ++u) {
+						const auto ink = cells[x].ink(v * k + u);
+						if (ink < 256) {
+							indexed(u, ink);
+						} else {
+							paint(u, lighting.resolve(ink, palette->colors), Hd_atmosphere::pigment(ink, palette->colors));
+						}
+					}
+				} else {
+					std::fill_n(dst, k, cavern && !row[x] ? black : colors[row[x]]);
+				}
+			}
+		}
+	};
+	// Keep SDL calls on the render thread. In the common RGB888 path
+	// each worker only writes its own rows of the locked pixel buffer.
+	if (rgb888 && width * height >= 16000) {
+		Hd_rows::renderer().run(height, draw_row);
+	} else {
+		for (int y = 0; y < height; ++y) {
+			draw_row(y);
+		}
+	}
+	// Only touch the finished world, before the cursor, text and gumps.
+	const bool wild = normal && day >= 0 && hd_wilderness.matches(width, height);
+	if (wild || (normal && hd_fire.active())) {
+		const auto pixel = [&](int x, int y) -> Uint32& {
+			return static_cast<Uint32*>(pixels)[y * (pitch / sizeof(Uint32)) + x];
+		};
+		const auto read = [&](int x, int y) {
+			const auto value = pixel(x, y);
+			Hd_lighting::Color c;
+			if (rgb888) c = {Uint8(value >> 16), Uint8(value >> 8), Uint8(value)};
+			else SDL_GetRGB(value, format, nullptr, &c.r, &c.g, &c.b);
+			return c;
+		};
+		const auto write = [&](int x, int y, Hd_lighting::Color c) {
+			pixel(x, y) = rgb888 ? black | (Uint32(c.r) << 16) | (Uint32(c.g) << 8) | Uint32(c.b)
+								 : SDL_MapRGB(format, nullptr, c.r, c.g, c.b);
+		};
+		const int peak = std::max({white.r, white.g, white.b});
+		if (wild) {
+			hd_wilderness.draw(ibuf->hd->at(start), ibuf->line_width, hd_world_lights.geometry, lights, sky,
+							   rain_ticks, minutes, peak, hd_rain.raining(), read, write, rgb888);
+		}
+		if (hd_fire.active()) {
+			hd_fire.draw({ibuf->hd->at(start), ibuf->hd->samples_at(start), ibuf->line_width, width, height,
+						  hd_world_lights.geometry}, rain_ticks, sky.mist_color(220), peak, hd_rain.raining(), read, write, rgb888);
+		}
+	}
+	SDL_UnlockTexture(screen_texture);
+	SDL_SetTextureScaleMode(screen_texture_a, SDL_SCALEMODE_LINEAR);
+	SDL_FRect full{0, 0, float(rect.w), float(rect.h)};
+	detail_presented = UpdateRect(&full, &full, false);
+	return true;
 }
 
 /*
@@ -615,7 +925,10 @@ void Image_window::create_surface(unsigned int w, unsigned int h) {
 
 bool Image_window::create_scale_surfaces(int w, int h, int bpp) {
 	int    hwdepth = bpp;
-	uint32 flags   = SDL_WINDOW_HIGH_PIXEL_DENSITY;
+	SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#if !defined(SDL_PLATFORM_IOS) && !defined(SDL_PLATFORM_ANDROID)
+	flags |= SDL_WINDOW_RESIZABLE;
+#endif
 	hwdepth        = Get_best_bpp(w, h, hwdepth);
 	if (!hwdepth) {
 		return false;
@@ -702,7 +1015,7 @@ bool Image_window::create_scale_surfaces(int w, int h, int bpp) {
 		int dw;
 		int dh;
 		// with HighDPi this returns the higher resolutions
-		SDL_GetCurrentRenderOutputSize(screen_renderer, &dw, &dh);
+		SDL_GetRenderOutputSize(screen_renderer, &dw, &dh);
 #ifdef SIMULATE_HIDPI
 		constexpr float simulated = SIMULATE_HIDPI + 0.f;
 		if (simulated && dw == w && dh == h) {
@@ -723,113 +1036,138 @@ bool Image_window::create_scale_surfaces(int w, int h, int bpp) {
 		nativescale = float(dw) / sw;
 		// high resolution fullscreen needs this to make the whole screen
 		// available
-		SDL_SetRenderLogicalPresentation(screen_renderer, w, h, SDL_LOGICAL_PRESENTATION_LETTERBOX);
 	} else {
-		// make sure the window has the right dimensions
-		SDL_SetWindowSize(screen_window, w, h);
-		// center the window on the screen
-		SDL_SetWindowPosition(
-				screen_window, SDL_WINDOWPOS_CENTERED_DISPLAY(original_displayID),
-				SDL_WINDOWPOS_CENTERED_DISPLAY(original_displayID));
-		SDL_SetRenderLogicalPresentation(screen_renderer, w, h, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+		// A video setting saved on a larger monitor must leave the title
+		// bar reachable. Keep the requested logical resolution below.
+		SDL_Rect work;
+		int top, left, bottom, right;
+		if (SDL_GetDisplayUsableBounds(original_displayID, &work)
+			&& SDL_GetWindowBordersSize(screen_window, &top, &left, &bottom, &right)
+			&& work.w > left + right && work.h > top + bottom) {
+			const auto fit = std::min({1.0, double(work.w - left - right) / w, double(work.h - top - bottom) / h});
+			const int cw = std::max(1, int(w * fit)), ch = std::max(1, int(h * fit));
+			SDL_SetWindowSize(screen_window, cw, ch);
+			SDL_SetWindowPosition(screen_window, work.x + (work.w - cw + left - right) / 2,
+								  work.y + (work.h - ch + top - bottom) / 2);
+		} else {
+			SDL_SetWindowSize(screen_window, w, h);
+			SDL_SetWindowPosition(
+					screen_window, SDL_WINDOWPOS_CENTERED_DISPLAY(original_displayID),
+					SDL_WINDOWPOS_CENTERED_DISPLAY(original_displayID));
+		}
 	}
+	// Keep input and all render layers in one logical coordinate system.
+	// SDL updates the output transform on drag, maximize, restore and DPI changes.
+	SDL_SetRenderLogicalPresentation(screen_renderer, w, h, fill_mode == Fill
+			? SDL_LOGICAL_PRESENTATION_STRETCH : SDL_LOGICAL_PRESENTATION_LETTERBOX);
 	display_width  = w;
 	display_height = h;
 
 	// Do an initial draw/fill
 	SDL_SetRenderDrawColor(screen_renderer, 0, 0, 0, 255);
 	SDL_RenderClear(screen_renderer);
-	// Clear screen_texture_a too
-	SDL_SetRenderTarget(screen_renderer, screen_texture_a);
-	SDL_RenderClear(screen_renderer);
-	SDL_SetRenderTarget(screen_renderer, nullptr);
 	SDL_RenderPresent(screen_renderer);
-	int    sbpp;
-	Uint32 sRmask;
-	Uint32 sGmask;
-	Uint32 sBmask;
-	Uint32 sAmask;
-	SDL_GetMasksForPixelFormat(desktop_displaymode.format, &sbpp, &sRmask, &sGmask, &sBmask, &sAmask);
-
-	if (screen_texture == nullptr) {
-		screen_texture = SDL_CreateTexture(
-				screen_renderer, desktop_displaymode.format, SDL_TEXTUREACCESS_STREAMING,
-				std::max(inter_width, w) + 2 * guard_band * scale, std::max(inter_height, h) + 2 * guard_band * scale);
-	}
-	if (screen_texture == nullptr) {
-		cout << "Couldn't create screen_texture: " << SDL_GetError() << std::endl;
+	if (!resize_world(game_width, game_height, inter_width, inter_height)) {
+		cerr << "Couldn't allocate world buffers: " << SDL_GetError() << endl;
 		return false;
 	}
-	// This is just to make sure that rects in screen_texture get copied exactly to screen_texture_a
-	SDL_SetTextureScaleMode(screen_texture, SDL_SCALEMODE_NEAREST);
-
-	if (screen_texture_a == nullptr) {
-		screen_texture_a = SDL_CreateTexture(
-				screen_renderer, desktop_displaymode.format, SDL_TEXTUREACCESS_TARGET, screen_texture->w, screen_texture->h);
-	}
-	if (screen_texture_a == nullptr) {
-		cout << "Couldn't create screen_texture_a: " << SDL_GetError() << std::endl;
-		return false;
-	}
-	SDL_SetTextureBlendMode(screen_texture, SDL_BLENDMODE_NONE);
-	SDL_SetTextureBlendMode(screen_texture_a, SDL_BLENDMODE_NONE);
-
-	// lock screen_texture to get its actual format in case it is different
-	// from desktop_displaymode.format for some reason
-	// inter_surface must have the same actual pixel format as locked screen_texture
-	SDL_Surface* locked_screen_texture;
-	if (!SDL_LockTextureToSurface(screen_texture, nullptr, &locked_screen_texture)) {
-		cout << "Couldn't lock screen_texture: " << SDL_GetError() << std::endl;
-		free_surface();
-		return false;
-	}
-	SDL_PixelFormat inter_surface_format = locked_screen_texture->format;
-	SDL_UnlockTexture(screen_texture);
-	locked_screen_texture = nullptr;
-
-	int draw_width  = inter_width / scale + 2 * guard_band;
-	int draw_height = inter_height / scale + 2 * guard_band;
-	if (!(draw_surface = SDL_CreateSurface(draw_width, draw_height, SDL_GetPixelFormatForMasks(ibuf->depth, 0, 0, 0, 0)))) {
-		cerr << "Couldn't create draw surface" << endl;
-		free_surface();
-		return false;
-	}
-	if (!(SDL_CreateSurfacePalette(draw_surface))) {
-		cerr << "Couldn't create draw surface" << endl;
-		free_surface();
-		return false;
-	}
-
-	// Scale using 'fill_scaler' only
-	if (scaler == fill_scaler || scale == 1 || (fill_scaler == SDLScaler && (scaler == point || scaler == bilinear))) {
-		// Use nearest scale mode if the scaler is point otherwise use linear
-		SDL_SetTextureScaleMode(
-				screen_texture_a, (fill_scaler == SDLScaler && scaler == point) ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
-		inter_surface = draw_surface;
-	} else if (inter_width != w || inter_height != h) {
-		int i_width  = inter_width + 2 * scale * guard_band;
-		int i_height = inter_height + 2 * scale * guard_band;
-		if (!(inter_surface = SDL_CreateSurface(i_width, i_height, inter_surface_format))) {
-			cerr << "Couldn't create inter surface: " << SDL_GetError() << endl;
-			free_surface();
-			return false;
-		}
-		// inter_surface could have an alpha channel but we don't want blending
-		// so disable it
-		SDL_SetSurfaceBlendMode(inter_surface, SDL_BLENDMODE_NONE);
-	}
-	// Scale using 'scaler' only
-	else {
-		inter_surface = nullptr;
-	}
-
-	paletted_surface = draw_surface;
-
-	// Set UI config for UiLayerGameWorldCoords
 
 	set_ui_layer_config(UiLayerFullScreenBilinear, w, h, NoScaler, Fill, bilinear, true);
 	set_ui_layer_config(UiLayerFullScreenPoint, w, h, NoScaler, Fill, point, true);
 
+	return true;
+}
+
+static SDL_PixelFormat world_texture_format(SDL_PixelFormat desktop) {
+	const auto* format = SDL_GetPixelFormatDetails(desktop);
+	return format && format->bytes_per_pixel == 4 ? desktop : SDL_PIXELFORMAT_XRGB8888;
+}
+
+// Keep the existing renderer, window and UI textures alive during a camera
+// change. Classic and HD share these textures and can have different extents.
+bool Image_window::ensure_world_textures(int w, int h) {
+	if (screen_texture && screen_texture->w >= w && screen_texture->h >= h) {
+		return true;
+	}
+	const auto fmt = world_texture_format(desktop_displaymode.format);
+	SDL_Texture* src = SDL_CreateTexture(screen_renderer, fmt, SDL_TEXTUREACCESS_STREAMING, w, h);
+	if (!src) {
+		return false;
+	}
+	SDL_Texture* dst = SDL_CreateTexture(screen_renderer, fmt, SDL_TEXTUREACCESS_TARGET, w, h);
+	if (!dst) {
+		SDL_DestroyTexture(src);
+		return false;
+	}
+	SDL_ScaleMode filtering = SDL_SCALEMODE_LINEAR;
+	if (screen_texture_a) {
+		detail_presented = false;
+		SDL_GetTextureScaleMode(screen_texture_a, &filtering);
+		SDL_DestroyTexture(screen_texture_a);
+		SDL_DestroyTexture(screen_texture);
+	}
+	screen_texture = src;
+	screen_texture_a = dst;
+	SDL_SetTextureBlendMode(src, SDL_BLENDMODE_NONE);
+	SDL_SetTextureBlendMode(dst, SDL_BLENDMODE_NONE);
+	SDL_SetTextureScaleMode(src, SDL_SCALEMODE_NEAREST);
+	SDL_SetTextureScaleMode(dst, filtering);
+	return true;
+}
+
+bool Image_window::resize_world(int width, int height, int iw, int ih) {
+	const int cols = iw / scale, rows = ih / scale;
+	if (cols < width || rows < height || cols <= 0 || rows <= 0) {
+		return false;
+	}
+	// Allocate replacements first. If a zoom step exceeds the renderer's
+	// texture limit we can continue drawing at the previous magnification.
+	const int pad = 2 * guard_band;
+	const auto fmt = SDL_GetPixelFormatForMasks(ibuf->depth, 0, 0, 0, 0);
+	using Surface = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>;
+	Surface draw(SDL_CreateSurface(cols + pad, rows + pad, fmt), SDL_DestroySurface);
+	if (!draw) {
+		return false;
+	}
+	if (draw_surface) {
+		if (!SDL_SetSurfacePalette(draw.get(), SDL_GetSurfacePalette(draw_surface))) {
+			return false;
+		}
+	} else if (!SDL_CreateSurfacePalette(draw.get())) {
+		return false;
+	}
+	const bool direct = scaler == fill_scaler || scale == 1
+						|| (fill_scaler == SDLScaler && (scaler == point || scaler == bilinear));
+	Surface inter(nullptr, SDL_DestroySurface);
+	if (!direct && (iw != display_width || ih != display_height)) {
+		const auto type = world_texture_format(desktop_displaymode.format);
+		inter.reset(SDL_CreateSurface(iw + pad * scale, ih + pad * scale, type));
+		if (!inter) {
+			return false;
+		}
+		SDL_SetSurfaceBlendMode(inter.get(), SDL_BLENDMODE_NONE);
+	}
+	const int k = detail_loaded ? Hd_cell::scale : 1;
+	if (!ensure_world_textures(std::max(std::max(iw, display_width) + pad * scale, cols * k),
+							   std::max(std::max(ih, display_height) + pad * scale, rows * k))) {
+		return false;
+	}
+	if (inter_surface && inter_surface != draw_surface) {
+		SDL_DestroySurface(inter_surface);
+	}
+	if (draw_surface) {
+		SDL_DestroySurface(draw_surface);
+	}
+	draw_surface = paletted_surface = draw.release();
+	inter_surface = direct ? draw_surface : inter.release();
+	SDL_SetTextureScaleMode(screen_texture_a, direct && fill_scaler == SDLScaler && scaler == point
+											  ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
+	game_width = saved_game_width = width;
+	game_height = saved_game_height = height;
+	inter_width = iw;
+	inter_height = ih;
+	bind_world_buffer();
+	ibuf->clear_clip();
 	return true;
 }
 
@@ -873,6 +1211,9 @@ bool Image_window::try_scaler(int w, int h) {
  */
 
 void Image_window::free_surface() {
+	detail_presented = false;
+	Hd_loading::release(screen_renderer);
+	ibuf->hd.reset();
 	scalefx_gpu.reset();
 	if (inter_surface != nullptr && inter_surface != draw_surface) {
 		SDL_DestroySurface(inter_surface);
@@ -945,6 +1286,7 @@ void Image_window::resized(
  */
 
 void Image_window::show(int x, int y, int w, int h) {
+	detail_presented = false;
 	PerformanceTimer::paintPerfMetrics();
 	SDL_ClearError();
 
@@ -963,6 +1305,20 @@ void Image_window::show(int x, int y, int w, int h) {
 	// needed
 	EndPaintIntoGuardBand();
 
+	if (Hd_loading::current && Hd_loading::current->owns(screen_renderer)) {
+		const auto* palette = SDL_GetSurfacePalette(draw_surface);
+		if (palette && palette->ncolors > 251
+				&& Hd_loading::current->present(display_width, display_height, palette->colors)) {
+			return;
+		}
+		Hd_loading::release(screen_renderer);
+	}
+	if (detail_visible && ibuf->hd && !scene_mode && show_detail()) {
+		return;
+	}
+	if (fill_scaler == SDLScaler && scaler == point) {
+		SDL_SetTextureScaleMode(screen_texture_a, SDL_SCALEMODE_NEAREST);
+	}
 	int srcx = 0;
 	int srcy = 0;
 	if (!ibuf->clip(srcx, srcy, w, h, x, y)) {
@@ -1112,8 +1468,10 @@ void Image_window::show(int x, int y, int w, int h) {
 				w = inter_width;
 				h = inter_height;
 			}
-			int dw = display_surface->w - 2 * guard_band * scale;
-			int dh = display_surface->h - 2 * guard_band * scale;
+			// World textures retain their largest allocation across zoom steps.
+			// Scale to the presentation size, even after returning from a wider view.
+			const int dw = display_width;
+			const int dh = display_height;
 
 			if (!sel_scaler.arb || !sel_scaler.arb->Scale(inter_surface, x, y, w, h, display_surface, 0, 0, dw, dh, false)) {
 				Scalers[point].arb->Scale(inter_surface, x, y, w, h, display_surface, 0, 0, dw, dh, false);
@@ -1201,7 +1559,7 @@ void Image_window::toggle_fullscreen() {
 	int w;
 	int h;
 
-	w = display_height;
+	w = display_width;
 	h = display_height;
 
 	if (fullscreen) {
@@ -1353,6 +1711,21 @@ bool Image_window::screenshot(SDL_IOStream* dst, bool paletted) {
 
 void Image_window::set_title(const char* title) {
 	SDL_SetWindowTitle(screen_window, title);
+}
+
+void Image_window::mouse_position(int& gx, int& gy, bool fast) {
+	int sx, sy;
+	mouse_position(gx, gy, fast, sx, sy);
+}
+
+void Image_window::mouse_position(int& gx, int& gy, bool fast, int& sx, int& sy) {
+	// Polled coordinates, unlike converted motion events, are in window units.
+	float x, y;
+	SDL_GetMouseState(&x, &y);
+	SDL_RenderCoordinatesFromWindow(screen_renderer, x, y, &x, &y);
+	sx = int(x);
+	sy = int(y);
+	screen_to_game(sx, sy, fast, gx, gy);
 }
 
 void Image_window::screen_to_game(int sx, int sy, bool fast, int& gx, int& gy) {
@@ -1667,6 +2040,9 @@ int Image_window::create_layer(std::string&& name, int w, int h, unsigned char t
 	}
 
 	auto layer = std::make_unique<Layer>(surface, w, h, transparent, fixed_scale, z, std::move(name));
+	if (detail_loaded) {
+		layer->get_ibuf()->track_text();
+	}
 	layer->get_ibuf()->fill8(transparent);    // Start fully transparent.
 	// Reuse a freed slot if there is one, so handles stay stable.
 	for (size_t i = 0; i < layers.size(); i++) {
@@ -1781,9 +2157,15 @@ void Image_window::layer_set_ui_kind(int handle, UiLayerKind kind) {
 		kind = UiLayerDefault;
 	}
 	layers[handle]->ui_kind = kind;
+	// Maps and portraits retain their indexed surface for Classic. The
+	// sample buffer is allocated only when artwork is actually painted.
+	if ((kind == UiLayerDisplayMap || kind == UiLayerConversations) && ibuf && ibuf->hd) {
+		layers[handle]->buf->enable_detail();
+	}
 }
 
 void Image_window::mark_all_layers_dirty() {
+	detail_presented = false;
 	for (auto& lp : layers) {
 		if (lp) {
 			lp->set_dirty();
@@ -1791,9 +2173,39 @@ void Image_window::mark_all_layers_dirty() {
 	}
 }
 
+// A subframe changes only the sampled scene's presentation. Keep it
+// scoped to the synchronous draw, including when the scene is skipped.
+static thread_local int scroll_phase = 0;
+
+void Image_window::show_scroll_step(int phase) {
+	scroll_phase = std::clamp(phase, 0, Hd_cell::scale - 1);
+	show();
+	scroll_phase = 0;
+}
+
+bool Image_window::layer_uses_detail(const Layer& layer) const {
+	const auto kind = layer.ui_kind;
+	const bool sampled = layer.buf->hd && layer.buf->hd->samples_at(layer.buf->get_bits());
+	if (scene_mode) {
+		return sampled && (kind == UiLayerFullScreenScene || kind == UiLayerMousePointer);
+	}
+	if (Hd_setup::active && sampled && (kind == UiLayerModalGumps || kind == UiLayerMousePointer)) {
+		return true;
+	}
+	if (!detail_visible || !ibuf->hd) {
+		return false;
+	}
+	if (sampled && (kind == UiLayerDisplayMap || kind == UiLayerConversations || kind == UiLayerGumps || kind == UiLayerTextEffects
+					|| kind == UiLayerTextGumps || kind == UiLayerModalGumps || kind == UiLayerHudGumps || kind == UiLayerMousePointer)) {
+		return true;
+	}
+	const auto& mask = layer.buf->glyphs;
+	return layer.buf->text_mask() && std::any_of(mask.begin(), mask.end(), [](unsigned char v) { return v != 0; });
+}
+
 int Image_window::layer_render_scale(const Layer& layer) const {
-	const UiLayerConfig& cfg     = get_ui_cfg(layer.ui_kind);
-	const int            uscaler = eff_ui_scaler(cfg);
+	const auto& cfg = get_ui_cfg(layer.ui_kind);
+	const int uscaler = eff_ui_scaler(cfg);
 	if (uscaler < 0 || static_cast<size_t>(uscaler) >= Scalers.size()) {
 		return 1;
 	}
@@ -2222,7 +2634,7 @@ void Image_window::composite_layers() {
 		// Empty transparent layers need neither a scaling workspace nor a
 		// full-size texture. Keep them dirty so drawing content later refreshes
 		// their cache; an older nonempty cache must not be composited here.
-		if (layer.dirty && !layer.is_opaque()) {
+		if (layer.dirty && !layer.is_opaque() && !((scene_mode || Hd_setup::active) && layer_uses_detail(layer))) {
 			const auto* pixels = static_cast<const Uint8*>(layer.surface->pixels);
 			bool empty = true;
 			for (int y = 0; y < layer.logh && empty; ++y) {
@@ -2238,7 +2650,8 @@ void Image_window::composite_layers() {
 				continue;
 			}
 		}
-		const int render_scale = layer_render_scale(layer);
+		const bool hd = layer_uses_detail(layer);
+		const int render_scale = hd ? Hd_cell::scale : layer_render_scale(layer);
 		// Recreate the texture if the render scale changed (its size depends
 		// on it) or it was dropped.
 		if (layer.render_scale != render_scale && layer.texture != nullptr) {
@@ -2263,11 +2676,11 @@ void Image_window::composite_layers() {
 			layer.dirty = false;
 		}
 		SDL_Texture* display_texture = layer.texture;
-		if (scaler_gpu_enabled && layer.is_opaque() && gpu_scaler_method(ui_scaler) >= 0 && layer.scalefx_gpu
+		if (!hd && scaler_gpu_enabled && layer.is_opaque() && gpu_scaler_method(ui_scaler) >= 0 && layer.scalefx_gpu
 			&& layer.scalefx_gpu->output()) {
 			display_texture = layer.scalefx_gpu->output();
 		}
-		if (scaler_gpu_enabled && !layer.is_opaque() && gpu_scaler_method(ui_scaler) >= 0 && layer.scalefx_ui_gpu
+		if (!hd && scaler_gpu_enabled && !layer.is_opaque() && gpu_scaler_method(ui_scaler) >= 0 && layer.scalefx_ui_gpu
 			&& layer.scalefx_ui_gpu->output()) {
 			display_texture = layer.scalefx_ui_gpu->output();
 		}
@@ -2282,42 +2695,60 @@ void Image_window::composite_layers() {
 			}
 			// Only draw if dest rect is valid
 			if (dst.w > 0 && dst.h > 0) {
+				if (hd && (dst.w < src.w || dst.h < src.h)) {
+					SDL_SetTextureScaleMode(display_texture, SDL_SCALEMODE_LINEAR);
+				}
+				// Scroll only the scene itself. Its transparent letterpress border stays fixed.
+				if (hd && scroll_phase && scene_mode && layer.is_opaque() && layer.ui_kind == UiLayerFullScreenScene
+					&& render_scale == Hd_cell::scale) {
+					SDL_FRect crop = src;
+					crop.y += scroll_phase;
+					crop.h -= scroll_phase;
+					dst.h *= crop.h / src.h;
+					SDL_RenderTexture(screen_renderer, display_texture, &crop, &dst);
+					continue;
+				}
 				SDL_RenderTexture(screen_renderer, display_texture, &src, &dst);
 			}
 		}
 	}
 }
 
-void Image_window::UpdateRect(SDL_FRect* dirtyRect, SDL_FRect* fullRect, bool for_screenshot, bool already_updated) {
+bool Image_window::UpdateRect(SDL_FRect* dirtyRect, SDL_FRect* fullRect, bool for_screenshot, bool already_updated) {
 	auto perfcounter = PerformanceTimer::GetScopedPerfTimer(__func__);
+	bool success = true;
 
 	{
 		static SDL_FRect last_fullrect = {};
-		if (!for_screenshot) {
+		if (for_screenshot) {
+			fullRect = &last_fullrect;
+		} else if (!already_updated) {
 			auto perfcounter_rt = PerformanceTimer::GetScopedPerfTimer(__func__, " Rendering Textures");
 			if (!SDL_SetRenderTarget(screen_renderer, screen_texture_a)) {
+				success = false;
 				const char* err = SDL_GetError();
 				std::cerr << "SDL_SetRenderTarget(screen_renderer, screen_texture_a) failed: " << (err ? err : "") << std::endl;
 				SDL_ClearError();
 			}
 
-			if (!already_updated && !SDL_RenderTexture(screen_renderer, screen_texture, dirtyRect, dirtyRect)) {
+			if (!SDL_RenderTexture(screen_renderer, screen_texture, dirtyRect, dirtyRect)) {
+				success = false;
 				const char* err = SDL_GetError();
 				std::cerr << "SDL_RenderTexture(screen_renderer, screen_texture, srcRect, srcRect) failed: " << (err ? err : "")
 						  << std::endl;
 				SDL_ClearError();
 			}
-		} else {
-			fullRect = &last_fullrect;
 		}
 
 		if (!SDL_SetRenderTarget(screen_renderer, nullptr)) {
+			success = false;
 			const char* err = SDL_GetError();
 			std::cerr << "SDL_SetRenderTarget(screen_renderer, screen_texture_a) failed: " << (err ? err : "") << std::endl;
 			SDL_ClearError();
 		}
 		SDL_RenderClear(screen_renderer);
 		if (!SDL_RenderTexture(screen_renderer, screen_texture_a, fullRect, nullptr)) {
+			success = false;
 			const char* err = SDL_GetError();
 			std::cerr << "SDL_RenderTexture(screen_renderer, screen_texture_a, srcRect, nullptr) failed: " << (err ? err : "")
 					  << std::endl;
@@ -2333,11 +2764,13 @@ void Image_window::UpdateRect(SDL_FRect* dirtyRect, SDL_FRect* fullRect, bool fo
 	if (!for_screenshot) {
 		auto perfcounter_srp = PerformanceTimer::GetScopedPerfTimer(__func__, " SDL_RenderPresent");
 		if (!SDL_RenderPresent(screen_renderer)) {
+			success = false;
 			const char* err = SDL_GetError();
 			std::cerr << "SDL_RenderPresent failed: " << (err ? err : "") << std::endl;
 			SDL_ClearError();
 		}
 	}
+	return success;
 }
 
 int Image_window::VideoModeOK(int width, int height, bool fullscreen, int bpp) {
@@ -2479,7 +2912,7 @@ bool Image_window::show_scaled_gpu(int x, int y, int w, int h) {
 	if (fill_scaler == SDLScaler || !inter_surface) {
 		full = source;
 	} else {
-		full = {0, 0, float(screen_texture_a->w - 2 * guard_band * scale), float(screen_texture_a->h - 2 * guard_band * scale)};
+		full = {0, 0, float(display_width), float(display_height)};
 	}
 	SDL_SetTextureScaleMode(frame, fill_scaler == bilinear ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
 	const bool ok

@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>World frame audit • The Black Gate</title>
+<style>
+:root{color-scheme:dark;--ink:#eeeae0;--gold:#ebc684;--muted:#b1bdc6;--panel:#161f2b;--line:#32404e;--mint:#98d5bf}
+*{box-sizing:border-box}
+body{margin:auto;max-width:1220px;background:#0d131c;color:var(--ink);font:16px/1.55 system-ui,sans-serif;padding:34px 4vw 70px;font-variant-numeric:tabular-nums}
+h1,h2,h3{font:normal 1.6rem/1.16 Georgia,serif;margin:0 0 12px}
+h1{font-size:clamp(2.5rem,5vw,4rem);letter-spacing:-.03em}
+h2{font-size:2rem}
+p{margin:.5rem 0;color:var(--muted)}
+header,section{border-bottom:1px solid var(--line);padding:22px 0}
+header,nav,.line,.tools{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+header,.line{justify-content:space-between}
+small,.kicker{font:600 .77rem/1.6 system-ui,sans-serif;color:var(--gold);letter-spacing:.13em;text-transform:uppercase}
+nav a,summary{color:var(--gold);text-underline-offset:4px;cursor:pointer}
+nav{gap:18px}
+strong,b{color:var(--ink)}
+.duo{display:grid;grid-template-columns:1.1fr 1fr;gap:32px;align-items:center}
+.gallery img{width:100%;height:auto;display:block;border:1px solid var(--line)}
+.gallery a{display:block;cursor:zoom-in;margin-bottom:12px}
+.gallery p{font-size:.94rem}
+.gallery .tools{margin:12px 0}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:right;padding:8px 6px;border-bottom:1px solid var(--line)}
+th{font-weight:400;color:var(--muted);font-size:.9rem}
+th:first-child,td:first-child{text-align:left}
+button,input,select{border:1px solid #465462;background:var(--panel);border-radius:5px;color:var(--ink);padding:8px 13px;font:inherit;max-width:100%}
+button,select{cursor:pointer}
+button:hover,select:hover,input:focus-visible,button:focus-visible{border-color:var(--gold)}
+[aria-pressed=true]{color:#111923;background:var(--gold);border-color:var(--gold)}
+td button{font-size:.94rem;padding:4px 9px}
+#cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(163px,1fr));gap:12px;margin:18px 0}
+article{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:12px;overflow-wrap:anywhere}
+article.candidate{border-color:#998156}
+article strong{color:var(--gold)}
+article p,article summary{font-size:.88rem}
+article summary{color:var(--mint)}
+.source{height:100px;display:flex;align-items:center;justify-content:center;background:repeating-conic-gradient(#242e3c 0 25%,#1c2632 0 50%) 0/16px 16px;margin:0 0 10px}
+canvas{image-rendering:pixelated}
+#count{color:var(--mint)}
+#notices{font-size:.95rem}
+#notices p{max-width:95ch}
+#search{width:236px}
+#filters{margin-top:16px}
+#intro{align-items:start}
+#intro p{max-width:52ch}
+details{margin-top:9px}
+@media(max-width:850px){.duo{grid-template-columns:1fr;gap:20px}body{padding-top:10px}}
+@media(max-width:460px){#cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}article{padding:8px}td,th{padding:6px 2px}td button{padding:3px}body{font-size:14px}}
+</style>
+<header>
+<div><div class="kicker">Exult HD &nbsp; / &nbsp; The Black Gate &nbsp; + &nbsp; Forge of Virtue</div>
+<h1>World frame audit</h1></div>
+<nav><a href="#ledger">Inspect frames</a><a href="frames.csv" download>CSV</a><a href="audit.json" download>JSON</a></nav>
+</header>
+<main>
+<section id="intro" class="duo">
+<div><small>Source coverage</small><h2 id="headline"></h2>
+<p id="coverage"></p><p id="placement"></p>
+<details><summary>Scope and checks</summary><p id="scope"></p>
+<p>The scan uses the original map and starting objects. It excludes saves and runtime scripts. References count stored placements, including hidden objects. A replacement for one named actor can leave other actors using that body in classic detail.</p>
+<p id="bodies"></p></details></div>
+<div><table><thead><tr><th>Filter by role</th><th>Frames</th><th>Placed</th><th>Uses</th></tr></thead>
+<tbody id="roles"></tbody></table></div></section>
+<!-- RENDERER_EVIDENCE -->
+<section id="notices"><small>Original game data</small><h3>Separate findings</h3></section>
+<section id="ledger">
+<div class="line"><h2>Source frames</h2><span id="count" role="status"></span></div>
+<p>Inspect the original palette pixels and open each finding for its drawing offsets and map evidence. Cycling colors show one instant. Index 254 on an effect marker stands for a blend operation.</p>
+<div class="tools" id="filters">
+<input type="search" id="search" aria-label="Find a shape or frame" placeholder="Search name, 48 or 48.2">
+<select id="role" aria-label="Filter by role"><option value="">All roles</option></select>
+<select id="presence" aria-label="Starting map"><option value="">Any placement</option><option value="yes">Placed</option><option value="no">No placement</option></select>
+<button id="reset">Reset</button></div>
+<div id="cards"></div>
+<a href="#intro" style="color:var(--gold)">Back to coverage</a></section>
+</main>
+<script>
+const {summary:s,rows,palette} = /*AUDIT_DATA*/;
+const byId = id => document.getElementById(id);
+const number = n => n.toLocaleString('en-US');
+const colors = atob(palette);
+const add = (parent,tag,txt,cls) => {
+    const el = document.createElement(tag);
+    if (txt !== undefined) el.textContent = txt;
+    if (cls) el.className = cls;
+    parent.append(el);
+    return el;
+};
+byId('headline').textContent = number(s.missing)+' frames across '+s.shapes+' shapes';
+byId('coverage').textContent = 'The pack covers '+number(s.shared)+' of '+number(s.nonempty)+' nonempty world frames with shared art.'+(s.actorOnly?' Another '+number(s.actorOnly)+' have only actor-specific replacements.':'');
+byId('placement').textContent = number(s.referenced)+' of the remaining frames appear in the starting data, with '+number(s.references)+' references. The other '+number(s.missing-s.referenced)+' have no starting placement.';
+byId('scope').textContent = 'Checked offsets and source fingerprints for '+number(s.shared+s.npcRows+s.effects)+' entries. '+s.effects+' of '+s.nonemptyEffects+' nonempty effect frames are covered. Scanned '+number(s.scan.terrain)+' terrain cells, '+number(s.scan.fixed)+' fixed objects and '+number(s.scan.movable)+' top-level objects across '+s.scan.regions+' regions. Counted '+number(s.scan.contained)+' container records separately.';
+byId('bodies').textContent = s.actorOnly?'Shapes with actor-only frames include '+s.actorOnlyShapes.join(', ')+'.':'Every pose with personal artwork has a shared fallback.';
+const priority = ['Review','Art candidate','Unverified use','Void fill','Control marker','Effect marker','Spare fill'];
+const role = byId('role'), search = byId('search'), presence = byId('presence');
+function reset(group='') {
+    role.value=group;
+    search.value=presence.value='';
+    draw();
+}
+for (const group of priority) {
+    const u = s.groups[group];
+    if (!u) continue;
+    const tr = add(byId('roles'),'tr');
+    const button = add(add(tr,'td'),'button',group);
+    button.onclick = () => {reset(group); byId('ledger').scrollIntoView();};
+    add(role,'option',group).value=group;
+    for (const n of [u.frames,u.placed,u.references]) add(tr,'td',number(n));
+}
+for (const v of s.invalid) {
+    const p = add(byId('notices'),'p');
+    add(p,'b','Frame '+v.key+' is outside the archive. ');
+    p.append(number(v.count)+' requests between x '+v.x0+'–'+v.x1+' and y '+v.y0+'–'+v.y1+' fall outside the stored frame count. They are excluded from the audit total.');
+}
+if (s.zeroTypeEggs.length) {
+    const more = add(byId('notices'),'details');
+    add(more,'summary',s.zeroTypeEggs.length+' trigger records have type zero');
+    add(more,'p','Exult can log “Illegal egg itype” while loading these records. They still refer to valid icons. The map and trigger data are unchanged.');
+    add(more,'p',s.zeroTypeEggs.map(f=>'275.'+f.frame+' at ('+[f.x,f.y,f.z].join(', ')+')').join('  ·  '));
+}
+function art(parent,f) {
+    const canvas = add(add(parent,'div',undefined,'source'),'canvas');
+    const scale = Math.min(18,Math.floor(96/Math.max(f.w,f.h)));
+    canvas.width=f.w;
+    canvas.height=f.h;
+    canvas.style.width=f.w*scale+'px';
+    canvas.style.height=f.h*scale+'px';
+    canvas.setAttribute('aria-label',f.name+' '+f.id+'.'+f.n);
+    const ctx=canvas.getContext('2d'), img=ctx.createImageData(f.w,f.h);
+    const data=atob(f.pixels);
+    for (let i=0;i<data.length;++i) {
+        const p=data.charCodeAt(i);
+        if (p===255) continue;
+        for (let c=0;c<3;++c) img.data[4*i+c]=colors.charCodeAt(p*3+c);
+        img.data[4*i+3]=255;
+    }
+    ctx.putImageData(img,0,0);
+}
+rows.sort((a,b)=>priority.indexOf(a.group)-priority.indexOf(b.group) || a.id-b.id || a.n-b.n);
+function draw() {
+    const q=search.value.trim().toLowerCase().replace(/^#/,'');
+    const chosen=rows.filter(f=>(!role.value || f.group===role.value)
+        && (!presence.value || !!f.placed===(presence.value==='yes'))
+        && (!q || String(f.id)===q || f.id+'.'+f.n===q || (f.name+' '+f.group).toLowerCase().includes(q)));
+    const grid=byId('cards');
+    grid.replaceChildren();
+    byId('count').textContent=chosen.length+' of '+rows.length+' frames';
+    for (const f of chosen) {
+        const card=add(grid,'article',undefined,f.group==='Art candidate'?'candidate':'');
+        art(card,f);
+        add(card,'strong',f.id+'.'+f.n);
+        add(card,'div',f.name);
+        add(card,'p',f.group+' · '+f.w+'×'+f.h);
+        add(card,'p',number(f.placed)+(f.placed===1?' reference':' references'));
+        const details=add(card,'details');
+        add(details,'summary','Finding');
+        add(details,'p',f.note);
+        if (f.sample) add(details,'p','Sample (x, y, lift) at '+f.sample.join(', ')+'.');
+        if (f.unlinked) add(details,'p',number(f.unlinked)+' additional uses in unlinked chunk definitions.');
+        if (f.contained) add(details,'p',number(f.contained)+' container records.');
+        add(details,'p','Left '+f.left+' · Above '+f.above+' · FNV-1a '+f.hash);
+        add(details,'p','Palette index × pixels');
+        add(details,'p',Object.entries(f.colors).map(([c,n])=>c+' × '+n).join(' / '));
+    }
+    if (!chosen.length) add(grid,'p','No matching frames.');
+}
+role.onchange=presence.onchange=search.oninput=draw;
+byId('reset').onclick=()=>reset();
+draw();
+</script>
+</html>

@@ -24,6 +24,7 @@
 #include <memory>
 
 class Image_buffer8;
+class Shape_frame;
 class Shape_file;
 class IDataSource;
 struct File_spec;
@@ -110,6 +111,7 @@ public:
 	// Get text height, baseline, and vertical lead.
 	int get_text_height();
 	int get_text_baseline();
+	Shape_frame* get_glyph(unsigned char ch) const;
 
 	int get_ver_lead() const {
 		return ver_lead;

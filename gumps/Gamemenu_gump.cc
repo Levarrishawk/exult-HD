@@ -37,6 +37,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "exult.h"
 #include "gameclk.h"
 #include "gamewin.h"
+#include "hd_setup.h"
 #include "items.h"
 #include "mouse.h"
 
@@ -181,6 +182,9 @@ void Gamemenu_gump::game_display_options() {
 	auto* gp_opts = new GameDisplayOptions_gump();
 	gumpman->do_modal_gump(gp_opts, Mouse::hand);
 	delete gp_opts;
+	if (auto* theme = Hd_setup::in_game ? Hd_setup::in_game : Hd_setup::active) {
+		theme->refresh_fonts();
+	}
 	// Language might have changed so recreate buttons
 	createButtons();
 }
@@ -207,6 +211,7 @@ void Gamemenu_gump::paint() {
 }
 
 void Gamemenu_gump::do_exult_menu() {
+	Hd_setup::Session setup(Game_window::get_instance());
 	// Need to do a very small init of game data... palette, mouse, gumps
 	Gamemenu_gump gmenu;
 	// Does not return until gump can be deleted:

@@ -24,6 +24,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "Gump.h"
 #include "gamewin.h"
+#include "hd_controls.h"
+#include "hd_setup.h"
 
 /*
  *  Redisplay as 'pushed'.
@@ -194,6 +196,11 @@ void Basic_button::paint() {
 
 	// Outer Border (black)
 	ib8->draw_beveled_box(px, py, width, height, 1, 0xFF, OuterBorder, OuterBorderCorner, OuterBorder, OuterBorderCorner);
+	if (Hd_setup::active) {
+		Hd_setup::paint(ib8, px, py, width, height, is_pushed() ? Hd_setup::Surface::pressed : Hd_setup::Surface::raised);
+	} else if (Background == 140 && OuterBorder == 0) {
+		Hd_controls::bevel(ib8, px, py, width, height, is_pushed() ? Hd_controls::Surface::pressed : Hd_controls::Surface::raised);
+	}
 }
 
 TileRect Basic_button::get_draw_area(std::optional<bool> pushed) const {

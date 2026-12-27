@@ -16,7 +16,7 @@ MSYSTEM_WPREFIX := $(shell cygpath -m $(MSYSTEM_PREFIX))
 S := $() $()
 
 define clean_includes
-$(subst -I$(MSYSTEM_WPREFIX)/include$(S),,$(subst -I$(MSYSTEM_PREFIX)/include$(S),,$(1)))
+$(filter-out -I$(MSYSTEM_WPREFIX)/include -I$(MSYSTEM_WPREFIX)/bin/../include -I$(MSYSTEM_PREFIX)/include,$(1))
 endef
 
 # Includes under $(MSYSTEM_PREFIX) are not considered "system" headers, and will print
@@ -410,7 +410,12 @@ SERVER_OBJS:=\
 	server/server.o \
 	server/servewin32.o
 
+ifeq ($(HD_REMASTER),1)
+EXTRA_OPTIONS += -DEXULT_HD_REMASTER
+ICON_OBJS:=hdremasterico.o
+else
 ICON_OBJS:=exultico.o
+endif
 
 ES_SERVER_OBJS:=\
 	server/objserial.o \
@@ -495,7 +500,16 @@ ES_SHAPES_OBJS:=\
 	shapes/shapeinf/weaponinf.o
 
 WIN32_OBJS:=\
-	win32/crash.o
+	win32/crash.o \
+	win32/intro_movie.o
+
+ifeq ($(HD_REMASTER),1)
+WIN32_OBJS += win32/hd_cache.o
+LIBS += -Wl,-Bstatic -lzstd -Wl,-Bdynamic
+endif
+
+# Only GUIDs are linked. Resolve the optional Media Foundation runtime on use.
+LIBS += -lmfuuid
 
 OBJS += $(WIN32_OBJS)
 
@@ -508,7 +522,7 @@ endef
 include Makefile.common
 
 CPPFLAGS:=$(strip -DVERSION=\"$(VERSION)\" -DEXULT_DATADIR=\"data\" \
-	-DNOMINMAX=1 -D_USE_MATH_DEFINES -DHAVE_NETDB_H=0 $(SYSFLAGS) \
+	-DNOMINMAX=1 -DUSE_GAME_MOVIES -D_USE_MATH_DEFINES -DHAVE_NETDB_H=0 $(SYSFLAGS) \
 	-DHAVE_SYS_TYPES_H=1 -DHAVE_SYS_TIME_H=1 -DHAVE_SYS_SOCKET_H=0 \
 	-DHAVE_SNPRINTF -DUSE_FMOPL_MIDI -DUSE_MT32EMU_MIDI \
 	-DUSE_EXULTSTUDIO -DHAVE_PNG_H -DHAVE_GETOPT_LONG \
@@ -556,6 +570,9 @@ TOOL_EXES:=expack$(EXEEXT) cmanip$(EXEEXT) ipack$(EXEEXT) mklink$(EXEEXT) rip$(E
 
 exultico.o: win32/exultico.rc win32/exult.ico win32/exult.exe.manifest
 	windres --include-dir win32 win32/exultico.rc exultico.o
+
+hdremasterico.o: win32/exultico.rc win32/ultima-vii-hd.ico win32/exult.exe.manifest
+	windres -DEXULT_HD_REMASTER --include-dir win32 win32/exultico.rc $@
 
 exconfig_rc.o: win32/exconfig.rc
 	windres --include-dir win32 win32/exconfig.rc exconfig_rc.o

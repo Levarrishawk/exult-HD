@@ -122,6 +122,14 @@ unique_ptr<Shape_frame> Shape_frame::reflect() {
 		}
 	}
 	reflected->create_rle(ibuf.get_bits(), w, h);
+	if (detail && rle) {
+		reflected->set_detail(make_unique<Hd_frame>(detail->reflected()));
+	}
+	if (npc_art && rle) {
+		for (const auto& [npc, art] : *npc_art) {
+			reflected->set_detail(make_unique<Hd_frame>(art->reflected()), npc);
+		}
+	}
 	return reflected;
 }
 
@@ -549,7 +557,7 @@ void Shape_frame::paint_rle(
 		}
 	}
 
-	win->paint_rle(xoff, yoff, data.get());
+	win->paint_rle(xoff, yoff, data.get(), detail.get());
 }
 
 /*
@@ -585,6 +593,9 @@ void Shape_frame::paint(
 		paint_rle(win, xoff, yoff);
 	} else {
 		win->copy8(data.get(), c_tilesize, c_tilesize, xoff - c_tilesize, yoff - c_tilesize);
+		if (detail) {
+			win->paint_flat_detail(*detail, xoff - c_tilesize, yoff - c_tilesize);
+		}
 	}
 }
 
@@ -596,7 +607,8 @@ void Shape_frame::paint_rle_translucent(
 		Image_buffer8* win,             // Buffer to paint in.
 		int xoff, int yoff,             // Where to show in iwin.
 		const Xform_palette* xforms,    // Transforms translucent colors
-		int                  xfcnt      // Number of xforms.
+		int                  xfcnt,     // Number of xforms.
+		int                  npc        // Actor identity, if any.
 ) {
 	assert(rle);
 
@@ -609,6 +621,18 @@ void Shape_frame::paint_rle_translucent(
 	}
 	// First pix. value to transform.
 	const int    xfstart = 0xff - xfcnt;
+	const auto* art = npc_art && npc >= 0 ? get_detail(npc) : nullptr;
+	if (!art) {
+		art = detail.get();
+	}
+	const bool clear_glass = art && art->clear_glass;
+	// A normal actor has no effect pixels even though the caller selects
+	// this painter. Keep the original transform path for actual effects.
+	if (art && art->highest_index < xfstart) {
+		win->paint_rle(xoff, yoff, data.get(), art);
+		return;
+	}
+	Image_buffer8::Sampled_opacity_scope coverage(*win, xoff, yoff, art);
 	const uint8* in      = data.get();
 	int          scanlen;
 	while ((scanlen = little_endian::Read2(in)) != 0) {
@@ -618,7 +642,7 @@ void Shape_frame::paint_rle_translucent(
 		const short scanx = little_endian::Read2(in);
 		const short scany = little_endian::Read2(in);
 		if (!encoded) {    // Raw data?
-			win->copy_hline_translucent8(in, scanlen, xoff + scanx, yoff + scany, xfstart, 0xfe, xforms);
+			win->copy_hline_translucent8(in, scanlen, xoff + scanx, yoff + scany, xfstart, 0xfe, xforms, clear_glass);
 			in += scanlen;
 			continue;
 		}
@@ -630,16 +654,21 @@ void Shape_frame::paint_rle_translucent(
 			if (repeat) {
 				const unsigned char pix = Read1(in);
 				if (pix >= xfstart && pix <= 0xfe) {
-					win->fill_hline_translucent8(pix, bcnt, xoff + scanx + b, yoff + scany, xforms[pix - xfstart]);
+					win->fill_hline_translucent8(pix, bcnt, xoff + scanx + b, yoff + scany, xforms[pix - xfstart], clear_glass);
 				} else {
 					win->fill_hline8(pix, bcnt, xoff + scanx + b, yoff + scany);
 				}
 			} else {    // Get that # of bytes.
-				win->copy_hline_translucent8(in, bcnt, xoff + scanx + b, yoff + scany, xfstart, 0xfe, xforms);
+				win->copy_hline_translucent8(in, bcnt, xoff + scanx + b, yoff + scany, xfstart, 0xfe, xforms, clear_glass);
 				in += bcnt;
 			}
 			b += bcnt;
 		}
+	}
+	// Transparent panes retain their original transforms and click mask.
+	// Add only the window frame and leadwork to the visible detail buffer.
+	if (art && art->over_transforms) {
+		win->paint_detail(xoff, yoff, *art);
 	}
 }
 

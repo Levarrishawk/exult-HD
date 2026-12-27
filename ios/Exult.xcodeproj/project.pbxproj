@@ -113,6 +113,7 @@
 		E700DC981A6E30A7006C8BE4 /* effects.cc in Sources */ = {isa = PBXBuildFile; fileRef = E700DC4B1A6E30A7006C8BE4 /* effects.cc */; };
 		E700DC991A6E30A7006C8BE4 /* exult.cc in Sources */ = {isa = PBXBuildFile; fileRef = E700DC4F1A6E30A7006C8BE4 /* exult.cc */; };
 		E700DC9A1A6E30A7006C8BE4 /* exultmenu.cc in Sources */ = {isa = PBXBuildFile; fileRef = E700DC521A6E30A7006C8BE4 /* exultmenu.cc */; };
+		7D5A363B40014291A62C7001 /* hd_setup.cc in Sources */ = {isa = PBXBuildFile; fileRef = 7D5A363B40014291A62C7002 /* hd_setup.cc */; };
 		E700DC9B1A6E30A7006C8BE4 /* game.cc in Sources */ = {isa = PBXBuildFile; fileRef = E700DC561A6E30A7006C8BE4 /* game.cc */; };
 		E700DC9C1A6E30A7006C8BE4 /* gameclk.cc in Sources */ = {isa = PBXBuildFile; fileRef = E700DC581A6E30A7006C8BE4 /* gameclk.cc */; };
 		E700DC9D1A6E30A7006C8BE4 /* gamedat.cc in Sources */ = {isa = PBXBuildFile; fileRef = E700DC5A1A6E30A7006C8BE4 /* gamedat.cc */; };
@@ -522,6 +523,7 @@
 		E700DC501A6E30A7006C8BE4 /* exult.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = exult.h; path = ../exult.h; sourceTree = "<group>"; };
 		E700DC511A6E30A7006C8BE4 /* exulticon.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = exulticon.h; path = ../exulticon.h; sourceTree = "<group>"; };
 		E700DC521A6E30A7006C8BE4 /* exultmenu.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = exultmenu.cc; path = ../exultmenu.cc; sourceTree = "<group>"; };
+		7D5A363B40014291A62C7002 /* hd_setup.cc */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = hd_setup.cc; path = ../hd_setup.cc; sourceTree = "<group>"; };
 		E700DC531A6E30A7006C8BE4 /* exultmenu.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = exultmenu.h; path = ../exultmenu.h; sourceTree = "<group>"; };
 		E700DC541A6E30A7006C8BE4 /* fnames.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = fnames.h; path = ../fnames.h; sourceTree = "<group>"; };
 		E700DC551A6E30A7006C8BE4 /* frameseq.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = frameseq.h; path = ../frameseq.h; sourceTree = "<group>"; };
@@ -1151,6 +1153,7 @@
 				E700DC501A6E30A7006C8BE4 /* exult.h */,
 				E700DC511A6E30A7006C8BE4 /* exulticon.h */,
 				E700DC521A6E30A7006C8BE4 /* exultmenu.cc */,
+				7D5A363B40014291A62C7002 /* hd_setup.cc */,
 				E700DC531A6E30A7006C8BE4 /* exultmenu.h */,
 				E700DC541A6E30A7006C8BE4 /* fnames.h */,
 				E700DC551A6E30A7006C8BE4 /* frameseq.h */,
@@ -2037,6 +2040,7 @@
 				E700DC201A6E2CE7006C8BE4 /* XMidiSequence.cpp in Sources */,
 				E700DE831A6E3497006C8BE4 /* Face_stats.cc in Sources */,
 				E700DC9A1A6E30A7006C8BE4 /* exultmenu.cc in Sources */,
+				7D5A363B40014291A62C7001 /* hd_setup.cc in Sources */,
 				E700DF961A6E364E006C8BE4 /* XMLEntity.cc in Sources */,
 				E700DBFC1A6E2CE7006C8BE4 /* MT32EmuMidiDriver.cpp in Sources */,
 				E700DF501A6E34C6006C8BE4 /* ucsched.cc in Sources */,

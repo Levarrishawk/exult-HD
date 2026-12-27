@@ -53,6 +53,11 @@ class Shape_frame {
 	short                            ybelow;    // Extent below origin.
 	bool                             rle;       // Run-length encoded.
 	static Image_buffer8*            scrwin;    // Screen window to render to.
+	std::unique_ptr<Hd_frame>        detail;
+	// Actors can share a shape. Keep their optional art on the frame, never
+	// in the mutable draw state of the shared ShapeID cache.
+	using Npc_art = std::map<int, std::unique_ptr<Hd_frame>>;
+	std::unique_ptr<Npc_art> npc_art;
 
 	// Create RLE data & store in frame.
 	void create_rle(unsigned char* pixels, int w, int h);
@@ -61,6 +66,33 @@ class Shape_frame {
 
 public:
 	Shape_frame() = default;
+	void swap_detail(std::unique_ptr<Hd_frame>& other) noexcept {
+		detail.swap(other);
+	}
+
+	void set_detail(std::unique_ptr<Hd_frame> frame, int npc = -1) {
+		if (npc < 0) {
+			detail = std::move(frame);
+			return;
+		}
+		if (!npc_art) {
+			npc_art = std::make_unique<Npc_art>();
+		}
+		(*npc_art)[npc] = std::move(frame);
+	}
+
+	const Hd_frame* get_detail(int npc = -1) const {
+		if (npc < 0) {
+			return detail.get();
+		}
+		if (npc_art) {
+			const auto it = npc_art->find(npc);
+			if (it != npc_art->end()) {
+				return it->second.get();
+			}
+		}
+		return nullptr;
+	}
 	// Create frame from data.
 	Shape_frame(unsigned char* pixels, int w, int h, int xoff, int yoff, bool setrle);
 	Shape_frame(std::unique_ptr<unsigned char[]> pixels, int w, int h, int xoff, int yoff, bool setrle);
@@ -90,7 +122,7 @@ public:
 	void paint_rle(Image_buffer8* win, int xoff, int yoff);
 	void paint_rle_remapped(Image_buffer8* win, int xoff, int yoff, const unsigned char* trans);
 	void paint(Image_buffer8* win, int xoff, int yoff);
-	void paint_rle_translucent(Image_buffer8* win, int xoff, int yoff, const Xform_palette* xforms, int xfcnt);
+	void paint_rle_translucent(Image_buffer8* win, int xoff, int yoff, const Xform_palette* xforms, int xfcnt, int npc = -1);
 	void paint_rle_transformed(Image_buffer8* win, int xoff, int yoff, const Xform_palette& xform);
 	void paint_rle_outline(Image_buffer8* win, int xoff, int yoff, unsigned char color);
 
@@ -107,8 +139,8 @@ public:
 		paint(scrwin, px, py);
 	}
 
-	void paint_rle_translucent(int px, int py, const Xform_palette* xforms, int xfcnt) {
-		paint_rle_translucent(scrwin, px, py, xforms, xfcnt);
+	void paint_rle_translucent(int px, int py, const Xform_palette* xforms, int xfcnt, int npc = -1) {
+		paint_rle_translucent(scrwin, px, py, xforms, xfcnt, npc);
 	}
 
 	void paint_rle_transformed(int px, int py, const Xform_palette& xform) {

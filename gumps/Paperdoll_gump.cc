@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Paperdoll_gump.h"
 
 #include "Gump_button.h"
+#include "Gump_manager.h"
 #include "actors.h"
 #include "ammoinf.h"
 #include "cheat.h"
@@ -622,6 +623,7 @@ void Paperdoll_gump::paint_object(
 	}
 
 	ShapeID s(item->get_paperdoll_shape(), f, SF_PAPERDOL_VGA);
+	gumpman->prepare_paperdoll_layer(s.get_shapenum(), s.get_framenum());
 	s.paint_shape(box.x + sx, box.y + sy, item->is_translucent());
 	if (cheat.is_selected(obj)) {    // Outline selected obj.
 		s.paint_outline(box.x + sx, box.y + sy, HIT_PIXEL);
@@ -641,6 +643,7 @@ void Paperdoll_gump::paint_object_arms(
  */
 void Paperdoll_gump::paint_body(const TileRect& box, const Paperdoll_npc* info) {
 	ShapeID s(info->get_body_shape(), info->get_body_frame(), SF_PAPERDOL_VGA);
+	gumpman->prepare_paperdoll_layer(s.get_shapenum(), s.get_framenum());
 	s.paint_shape(box.x + body.x, box.y + body.y, info->is_translucent());
 }
 
@@ -653,6 +656,7 @@ void Paperdoll_gump::paint_belt(const TileRect& box, const Paperdoll_npc* info) 
 	if (actor != nullptr && !actor->get_type_flag(Actor::tf_sex) && !info->is_npc_female()) {
 		s.set_frame(1);
 	}
+	gumpman->prepare_paperdoll_layer(s.get_shapenum(), s.get_framenum());
 	s.paint_shape(box.x + beltm.x, box.y + beltm.y, info->is_translucent());
 }
 
@@ -675,6 +679,7 @@ void Paperdoll_gump::paint_head(const TileRect& box, const Paperdoll_npc* info) 
 	}
 
 	ShapeID s(info->get_head_shape(), f, SF_PAPERDOL_VGA);
+	gumpman->prepare_paperdoll_layer(s.get_shapenum(), s.get_framenum());
 	s.paint_shape(box.x + headp.x, box.y + headp.y, info->is_translucent());
 }
 
@@ -684,6 +689,7 @@ void Paperdoll_gump::paint_head(const TileRect& box, const Paperdoll_npc* info) 
 void Paperdoll_gump::paint_arms(const TileRect& box, const Paperdoll_npc* info) {
 	const int frnum = info->get_arms_frame(get_arm_type());
 	ShapeID   s(info->get_arms_shape(), frnum, SF_PAPERDOL_VGA);
+	gumpman->prepare_paperdoll_layer(s.get_shapenum(), s.get_framenum());
 	s.paint_shape(box.x + body.x, box.y + body.y, info->is_translucent());
 }
 

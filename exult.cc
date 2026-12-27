@@ -34,6 +34,7 @@
 #include "Face_stats.h"
 #include "Gump_button.h"
 #include "Gump_manager.h"
+#include "Yesno_gump.h"
 #include "Scroll_gump.h"
 #include "ShortcutBar_gump.h"
 #include "U7file.h"
@@ -92,6 +93,11 @@
 #endif    // __GNUC__
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#if defined(_WIN32) && defined(EXULT_HD_REMASTER)
+#	include <windows.h>
+#	include <memory>
+#	include <type_traits>
+#endif
 static const SDL_MouseID EXSDL_TOUCH_MOUSEID = SDL_TOUCH_MOUSEID;
 static const SDL_TouchID EXSDL_MOUSE_TOUCHID = SDL_MOUSE_TOUCHID;
 #ifdef __GNUC__
@@ -168,6 +174,9 @@ int current_scaleval = 1;
 static int  exult_main(const char* runpath);
 static void Init();
 static int  Play();
+// A portable launcher waits for this process to finish before opening
+// the selector again. No game singletons or artwork survive the switch.
+static bool return_to_launcher = false;
 static bool Get_click(int& x, int& y, char* chr, bool drag_ok, bool rotate_colors = false);
 static void set_scaleval(int new_scaleval);
 #ifdef USE_EXULTSTUDIO
@@ -206,6 +215,7 @@ static string arg_configfile;
 static int    arg_buildmap     = -1;
 static int    arg_mapnum       = -1;
 static bool   arg_nomenu       = false;
+static bool   arg_show_intro   = false;
 static bool   arg_edit_mode    = false;    // Start up ExultStudio.
 static bool   arg_write_xml    = false;    // Write out game's config. as XML.
 static bool   arg_reset_video  = false;    // Resets the video setings.
@@ -296,6 +306,7 @@ int main(int argc, char* argv[]) {
 	parameters.declare("--ss", &run_ss, true);
 	parameters.declare("--sib", &run_sib, true);
 	parameters.declare("--nomenu", &arg_nomenu, true);
+	parameters.declare("--show-intro", &arg_show_intro, true);
 	parameters.declare("-v", &showversion, true);
 	parameters.declare("--version", &showversion, true);
 	parameters.declare("--game", &arg_gamename, "default");
@@ -331,7 +342,7 @@ int main(int argc, char* argv[]) {
 			 << "             [--bg|--fov|--si|--ss|--sib|--game <game>] "
 				"[--mod <mod>]"
 			 << endl
-			 << "             [--nomenu] [--buildmap 0|1|2] [--mapnum <num>]" << endl
+			 << "             [--nomenu] [--show-intro] [--buildmap 0|1|2] [--mapnum <num>]" << endl
 			 << "             [--nocrc] [--edit] [--write-xml] [--reset-video]" << endl
 			 << "--help\t\tShow this information" << endl
 			 << "--version\tShow version info" << endl
@@ -346,6 +357,7 @@ int main(int argc, char* argv[]) {
 			 << endl
 			 << "--sib\t\tSkip menu and run Serpent Isle Beta" << endl
 			 << "--nomenu\tSkip BG/SI game menu" << endl
+			 << "--show-intro\tPlay the introduction even when Skip Splash is enabled" << endl
 			 << "--game <game>\tSkip menu and run the game with key '<game>' "
 				"in Exult.cfg"
 			 << endl
@@ -689,12 +701,35 @@ int exult_main(const char* runpath) {
 	return result;
 }
 
+#if defined(_WIN32) && defined(EXULT_HD_REMASTER)
+static void SetIcon() {
+	// Use the same multi-size resource as Explorer. The caption and task
+	// switcher need different artwork, especially at small display sizes.
+	auto* window = gwin->get_win()->get_screen_window();
+	const auto properties = SDL_GetWindowProperties(window);
+	const auto hwnd = static_cast<HWND>(SDL_GetPointerProperty(properties, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+	if (!hwnd) {
+		return;    // Headless renderer.
+	}
+	const auto load = [](int metric) {
+		using Icon = std::unique_ptr<std::remove_pointer_t<HICON>, decltype(&DestroyIcon)>;
+		const auto size = GetSystemMetrics(metric);
+		return Icon(static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101),
+												 IMAGE_ICON, size, size, LR_DEFAULTCOLOR)), DestroyIcon);
+	};
+	// WM_SETICON borrows both handles for the lifetime of the window.
+	static const auto small = load(SM_CXSMICON);
+	static const auto large = load(SM_CXICON);
+	SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(small.get()));
+	SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(large.get()));
+}
+#else
 namespace ExultIcon {
-#include "exulticon.h"
+#	include "exulticon.h"
 }
 
 static void SetIcon() {
-#ifndef MACOSX    // Don't set icon on OS X; the external icon is *much* nicer
+#	ifndef MACOSX    // Don't set icon on OS X; the external icon is *much* nicer
 	SDL_Color iconpal[256];
 	for (int i = 0; i < 256; ++i) {
 		iconpal[i].r = ExultIcon::header_data_cmap[i][0];
@@ -720,8 +755,9 @@ static void SetIcon() {
 			iconsurface, true, SDL_MapRGB(iconsurface_format, iconsurface_palette, iconpal[0].r, iconpal[0].g, iconpal[0].b));
 	SDL_SetWindowIcon(gwin->get_win()->get_screen_window(), iconsurface);
 	SDL_DestroySurface(iconsurface);
-#endif
+#	endif
 }
+#endif
 
 void Open_game_controller(SDL_JoystickID joystick_index) {
 	SDL_Gamepad* input_device = SDL_OpenGamepad(joystick_index);
@@ -1109,7 +1145,7 @@ static void Init() {
 		// Make sure we have a proper palette before playing the intro.
 		gwin->get_pal()->load(BUNDLE_CHECK(BUNDLE_EXULT_FLX, EXULT_FLX), EXULT_FLX_EXULT0_PAL);
 		gwin->get_pal()->apply();
-		if ((!skip_splash && !force_skip_splash) && (Game::get_game_type() != EXULT_DEVEL_GAME || U7exists(INTRO_DAT))) {
+		if ((!skip_splash || arg_show_intro) && !force_skip_splash && (Game::get_game_type() != EXULT_DEVEL_GAME || U7exists(INTRO_DAT))) {
 			if (midi) {
 				midi->set_timbre_lib(MyMidiPlayer::TIMBRE_LIB_INTRO);
 			}
@@ -1172,7 +1208,7 @@ static int Play() {
 	Free_text();
 	fontManager.reset();
 	delete game;
-	return 0;
+	return return_to_launcher ? 42 : 0;
 }
 
 #ifdef USE_EXULTSTUDIO    // Shift-click means 'paint'.
@@ -1341,6 +1377,7 @@ static void Handle_events() {
 	// segment. Captured when the scroll actually changes so the glide always
 	// runs at the speed of the step that produced it.
 	int lerp_mswait = 0;
+	bool lerp_pending = false;
 	// True once the final catch-up glide has been shortened after the camera
 	// actor stopped (see the stop-skate handling below). Reset on each new
 	// step so it only ever fires once per stop.
@@ -1362,12 +1399,13 @@ static void Handle_events() {
 		Mouse::mouse_update = false;
 
 		// Get current time.
-		const uint32 ticks = SDL_GetTicks();
+		uint32 ticks = SDL_GetTicks();
 #if defined(_WIN32) && defined(USE_EXULTSTUDIO)
 		if (ticks - Game::get_ticks() < 10) {
-			// Reducing processor usage with a slight delay.
-			SDL_Delay(10 - (ticks - Game::get_ticks()));
-			continue;
+			// Wake on input without consuming the event. The normal poll below
+			// drains the queue and presents the latest position once per frame.
+			SDL_WaitEventTimeout(nullptr, 10 - (ticks - Game::get_ticks()));
+			ticks = SDL_GetTicks();
 		}
 #endif
 		Game::set_ticks(ticks);
@@ -1443,16 +1481,15 @@ static void Handle_events() {
 		}
 
 		if (lerp) {
-			// Always repaint,
 			Actor*        act   = gwin->get_camera_actor();
 			Barge_object* barge = gwin->get_moving_barge();
 
 			const bool slow_walk = !barge && act && act->get_frame_time() * 2 >= 3 * gwin->get_std_delay();
 
-			// Force a reset if position changed
+			// Only a new camera step can start a glide. Keep the destination
+			// after it lands so that idle frames can use dirty painting again.
 			if (last_x != gwin->get_scrolltx() || last_y != gwin->get_scrollty()) {
-				// printf ("%i: %i -> %i, %i -> %i\n", ticks, last_x,
-				// gwin->get_scrolltx(), last_y, gwin->get_scrollty());
+				lerp_pending = last_x != -1;
 				gwin->lerp_reset();
 				last_repaint = ticks;
 				// A real step happened, so any pending stop-glide shortening no
@@ -1474,7 +1511,7 @@ static void Handle_events() {
 
 			// Shorten the final catch-up glide once the camera actor has
 			// stopped.
-			if (!lerp_stop_anchored && lerp_mswait > 0 && !gwin->is_moving()) {
+			if (lerp_pending && !lerp_stop_anchored && lerp_mswait > 0 && !gwin->is_moving()) {
 				const int stopwait = (gwin->get_std_delay() * lerp) / 100;
 				if (stopwait > 0 && stopwait < mswait) {
 					int factor = ((ticks - last_repaint) * 0x10000) / mswait;
@@ -1493,33 +1530,41 @@ static void Handle_events() {
 				lerp_stop_anchored = true;
 			}
 
-			// Is lerping (smooth scrolling) enabled
-			if (mswait && ticks < (last_repaint + mswait * 2)) {
-				// Slow walk doesn't use smooth scrolling.
-				const int factor = slow_walk ? 0x10000 : ((ticks - last_repaint) * 0x10000) / mswait;
+			// Paint the destination once even when a long frame missed the
+			// deadline. Unsigned elapsed time also handles tick wraparound.
+			if (lerp_pending) {
+				const uint32 elapsed = ticks - last_repaint;
+				const int factor = slow_walk || mswait <= 0 || elapsed >= static_cast<uint32>(mswait)
+									   ? 0x10000 : (elapsed * 0x10000) / mswait;
 				gwin->paint_lerped(factor);
+				lerp_pending = factor < 0x10000;
 				didlerp = true;
 			}
-		}
-		if (!lerp || !didlerp) {       // No lerping
-			if (gwin->is_dirty()) {    // Note the ending else in the above #if!
-				gwin->paint_dirty();
+		} else {
+			if (lerp_pending) {
+				gwin->set_all_dirty();
 			}
-			// Reset it for lerping.
 			last_x = last_y = -1;
+			lerp_pending = false;
+		}
+		if (!didlerp && gwin->is_dirty()) {
+			gwin->paint_dirty();
 		}
 		// update mousecursor appearance if needed
 		if (last_speed_cursor + 100 < SDL_GetTicks() && !dragging) {
 			last_speed_cursor = SDL_GetTicks();
+			const auto previous = Mouse::mouse()->get_shape();
 			Mouse::mouse()->set_speed_cursor();
-			Mouse::mouse_update = true;
+			if (previous != Mouse::mouse()->get_shape() || !gwin->get_win()->using_world_detail()) {
+				Mouse::mouse_update = true;
+			}
 		}
 		Mouse::mouse()->show();    // Re-display mouse.
 		gwin->rotatecolours();
 
 		if (!gwin->show() &&          // Blit to screen if necessary.
 			Mouse::mouse_update) {    // If not, did mouse change?
-			Mouse::mouse()->blit_dirty();
+			Mouse::mouse()->blit_cursor();
 		}
 	}
 }
@@ -1701,6 +1746,11 @@ static void Handle_event(SDL_Event& event) {
 	Gump*         gump     = nullptr;
 
 	SDL_Renderer* renderer = SDL_GetRenderer(gwin->get_win()->get_screen_window());
+	const auto sync_pointer = [] {
+		int x, y, sx, sy;
+		gwin->get_win()->mouse_position(x, y, gwin->get_fastmouse(), sx, sy);
+		Mouse::mouse()->move(x, y, sx, sy);
+	};
 	// For detecting double-clicks.
 	static uint32 last_b1_click     = 0;
 	static uint32 last_b3_click     = 0;
@@ -1893,17 +1943,26 @@ static void Handle_event(SDL_Event& event) {
 		}
 		break;
 	}
-	// Mousewheel scrolling of view port with SDL2.
 	case SDL_EVENT_MOUSE_WHEEL: {
 		// Try forwarding to open gumps first (dynamic sliders)
 		if (gump_man->handle_mouse_wheel(
 					event.wheel.y, event.wheel.x, Mouse::mouse()->get_mousex(), Mouse::mouse()->get_mousey())) {
 			break;    // consumed by gump
 		}
+		const SDL_Keymod mod = SDL_GetModState();
+		// An unmodified wheel controls the camera. Retain modified wheel
+		// panning for cheats and leave the map editor's bindings intact.
+		if (event.wheel.y != 0 && !(mod & (SDL_KMOD_ALT | SDL_KMOD_CTRL | SDL_KMOD_SHIFT | SDL_KMOD_GUI))
+			&& !cheat.in_map_editor()) {
+			if (!dragging && !dont_move_mode
+				&& gwin->zoom_world(event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -event.wheel.y : event.wheel.y)) {
+				sync_pointer();
+			}
+			break;
+		}
 		if (!cheat() || !gwin->can_scroll_with_mouse()) {
 			break;
 		}
-		const SDL_Keymod mod = SDL_GetModState();
 		if (event.wheel.y > 0) {
 			if (mod & SDL_KMOD_ALT) {
 				ActionScrollLeft(nullptr);
@@ -2030,7 +2089,7 @@ static void Handle_event(SDL_Event& event) {
 		}
 		gwin->get_win()->screen_to_game(event.motion.x, event.motion.y, gwin->get_fastmouse(), mx, my);
 
-		Mouse::mouse()->move(mx, my);
+		Mouse::mouse()->move(mx, my, event.motion.x, event.motion.y);
 		if (!dragging) {
 			last_speed_cursor = SDL_GetTicks();
 			Mouse::mouse()->set_speed_cursor();
@@ -2081,18 +2140,20 @@ static void Handle_event(SDL_Event& event) {
 #endif
 		break;
 	}
+	case SDL_EVENT_WINDOW_RESTORED:
+		gwin->set_all_dirty();
+		[[fallthrough]];
+	case SDL_EVENT_WINDOW_MAXIMIZED:
+	case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+	case SDL_EVENT_WINDOW_RESIZED:
 	case SDL_EVENT_WINDOW_MOUSE_ENTER: {
-		int   x;
-		int   y;
-		float fx, fy;
-		SDL_GetMouseState(&fx, &fy);
-		x = int(fx);
-		y = int(fy);
-		gwin->get_win()->screen_to_game(x, y, gwin->get_fastmouse(), x, y);
-		Mouse::mouse()->move(x, y);
+		sync_pointer();
 		gwin->set_painted();
 		break;
 	}
+	case SDL_EVENT_WINDOW_EXPOSED:
+		gwin->set_painted();
+		break;
 	case SDL_EVENT_WINDOW_FOCUS_GAINED:
 		gwin->get_focus();
 		break;
@@ -2104,6 +2165,26 @@ static void Handle_event(SDL_Event& event) {
 		break;
 	case SDL_EVENT_KEY_DOWN:    // Keystroke.
 	case SDL_EVENT_KEY_UP:
+		if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_0
+			&& (event.key.mod & SDL_KMOD_CTRL) && !dragging && !cheat.in_map_editor() && !gump_man->gump_mode()
+			&& gwin->zoom_world(0)) {
+			sync_pointer();
+			break;
+		}
+		if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_H
+				&& (event.key.mod & SDL_KMOD_CTRL) && (event.key.mod & SDL_KMOD_SHIFT)
+				&& gwin->get_win()->toggle_world_detail()) {
+			break;
+		}
+		if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_M
+				&& (event.key.mod & SDL_KMOD_CTRL) && (event.key.mod & SDL_KMOD_SHIFT)
+				&& !dragging && !gump_man->gump_mode() && SDL_getenv("EXULT_HD_LAUNCHER")) {
+			if (Yesno_gump::ask("Return to game selection? Unsaved progress will be lost.")) {
+				return_to_launcher = true;
+				quitting_time = QUIT_TIME_YES;
+			}
+			break;
+		}
 		if (!dragging &&    // ESC while dragging causes crashes.
 			!gwin->get_gump_man()->handle_kbd_event(&event)) {
 			keybinder->HandleEvent(event);
@@ -2418,7 +2499,7 @@ static bool Get_click(
 				int my;
 				gwin->get_win()->screen_to_game(event.motion.x, event.motion.y, gwin->get_fastmouse(), mx, my);
 
-				Mouse::mouse()->move(mx, my);
+				Mouse::mouse()->move(mx, my, event.motion.x, event.motion.y);
 				Mouse::mouse_update = true;
 				if (drag_ok && (event.motion.state & SDL_BUTTON_LMASK)) {
 					dragged = gwin->drag(mx, my);
@@ -2475,7 +2556,7 @@ static bool Get_click(
 		Mouse::mouse()->show();    // Turn on mouse.
 		if (!gwin->show() &&       // Blit to screen if necessary.
 			Mouse::mouse_update) {
-			Mouse::mouse()->blit_dirty();
+			Mouse::mouse()->blit_cursor();
 		}
 	}
 	g_waiting_for_click = false;
@@ -2549,7 +2630,7 @@ void Wait_for_arrival(
 			case SDL_EVENT_MOUSE_MOTION:
 				gwin->get_win()->screen_to_game(event.motion.x, event.motion.y, gwin->get_fastmouse(), mx, my);
 
-				Mouse::mouse()->move(mx, my);
+				Mouse::mouse()->move(mx, my, event.motion.x, event.motion.y);
 				Mouse::mouse_update = true;
 				break;
 			}
@@ -2574,7 +2655,7 @@ void Wait_for_arrival(
 		Mouse::mouse()->show();       // Re-display mouse.
 		if (!gwin->show() &&          // Blit to screen if necessary.
 			Mouse::mouse_update) {    // If not, did mouse change?
-			Mouse::mouse()->blit_dirty();
+			Mouse::mouse()->blit_cursor();
 		}
 	}
 
@@ -2662,7 +2743,7 @@ void Wizard_eye(long msecs    // Length of time in milliseconds.
 				int my;
 				gwin->get_win()->screen_to_game(event.motion.x, event.motion.y, gwin->get_fastmouse(), mx, my);
 
-				Mouse::mouse()->move(mx, my);
+				Mouse::mouse()->move(mx, my, event.motion.x, event.motion.y);
 				Mouse::mouse()->set_shape(Mouse::mouse()->get_short_arrow(Get_direction_NoWrap(cy - my, mx - cx)));
 				Mouse::mouse_update = true;
 				break;
@@ -2722,7 +2803,7 @@ void Wizard_eye(long msecs    // Length of time in milliseconds.
 		Mouse::mouse()->show();       // Re-display mouse.
 		if (!gwin->show() &&          // Blit to screen if necessary.
 			Mouse::mouse_update) {    // If not, did mouse change?
-			Mouse::mouse()->blit_dirty();
+			Mouse::mouse()->blit_cursor();
 		}
 		if (touchui != nullptr) {
 			touchui->showGameControls();

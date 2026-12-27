@@ -344,6 +344,11 @@ void ShortcutBar_gump::paint() {
 		int                          y    = locy + item.my;
 		local_to_screen(x, y);
 		Shape_frame* frame = item.shapeId->get_shape();
+		// The painted shortcuts already have a fine dark outline. Keep
+		// the original low-resolution stroke in the indexed buffer only.
+		// Explicit colored outlines are still painted over both versions.
+		const bool framed = layered && frame && gwin->get_outline_color() == BLACK_PIXEL && starty >= 0;
+		Image_buffer8::Sampled_opacity_scope edge(*gwin->get_win()->get_ib8(), x, y, framed ? frame->get_detail() : nullptr);
 		sman->paint_shape(x, y, frame, item.translucent && !layered);
 		// when the bar is on the game screen it may need an outline
 		if (frame && frame->is_rle() && gwin->get_outline_color() < NPIXCOLORS && starty >= 0) {

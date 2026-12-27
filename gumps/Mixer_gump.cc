@@ -41,6 +41,7 @@
 #include "Gump_button.h"
 #include "Gump_manager.h"
 #include "Mixer_gump.h"
+#include "hd_setup.h"
 #include "Text_button.h"
 #include "exult.h"
 #include "exult_flx.h"
@@ -287,7 +288,7 @@ void Mixer_gump::save_settings() {
 
 void Mixer_gump::PaintSlider(Image_window8* iwin, Slider_widget* slider, const char* label, bool use3dslidertrack) {
 	auto rect = slider->get_rect();
-	font->paint_text_right_aligned(iwin->get_ib8(), label, rect.x, rect.y + 2);
+	font->paint_text_right_aligned(iwin->get_ib8(), label, rect.x - (Hd_setup::active ? 2 : 0), rect.y + 2);
 
 	if (use3dslidertrack) {
 		iwin->get_ib8()->draw_beveled_box(
@@ -297,6 +298,9 @@ void Mixer_gump::PaintSlider(Image_window8* iwin, Slider_widget* slider, const c
 		iwin->get_ib8()->draw_box(rect.x + 12, rect.y + 2, slider_width, slider_height, 0, slider_track_color, 0xff);
 	}
 
+	if (Hd_setup::active) {
+		Hd_setup::paint(iwin->get_ib8(), rect.x + 12, rect.y + 2, slider_width, slider_height, Hd_setup::Surface::track);
+	}
 	slider->paint();
 
 	gumpman->paint_num(slider->getselection(), rect.x + rect.w + 24, rect.y + 2, font);
@@ -313,12 +317,13 @@ void Mixer_gump::paint() {
 	Image_window8* iwin = gwin->get_win();
 
 	int disabled_text_pos = x + std::max(procedural_background.w - slider_width - 68, 84);
+	const int value_pos = disabled_text_pos + (Hd_setup::active ? 4 : 0);
 
 	// if have neither
 	if (!midislider && !oggslider) {
 		font->paint_text_right_aligned(iwin->get_ib8(), Strings::Music_(), disabled_text_pos, y + yForRow(0));
 
-		font->paint_text(iwin->get_ib8(), Strings::disabled(), disabled_text_pos, y + yForRow(0));
+		font->paint_text(iwin->get_ib8(), Strings::disabled(), value_pos, y + yForRow(0));
 	}
 	// midi Slider
 	if (midislider) {
@@ -331,13 +336,13 @@ void Mixer_gump::paint() {
 		PaintSlider(iwin, sfxslider.get(), Strings::SFX_());
 	} else {
 		font->paint_text_right_aligned(iwin->get_ib8(), Strings::SFX_(), disabled_text_pos, y + yForRow(num_sliders - 2));
-		font->paint_text(iwin->get_ib8(), Strings::disabled(), disabled_text_pos, y + yForRow(num_sliders - 2));
+		font->paint_text(iwin->get_ib8(), Strings::disabled(), value_pos, y + yForRow(num_sliders - 2));
 	}
 	if (speechslider) {
 		PaintSlider(iwin, speechslider.get(), Strings::Speech_());
 	} else {
 		font->paint_text_right_aligned(iwin->get_ib8(), Strings::Speech_(), disabled_text_pos, y + yForRow(num_sliders - 1));
-		font->paint_text(iwin->get_ib8(), Strings::disabled(), disabled_text_pos, y + yForRow(num_sliders - 1));
+		font->paint_text(iwin->get_ib8(), Strings::disabled(), value_pos, y + yForRow(num_sliders - 1));
 	}
 
 	gwin->set_painted();

@@ -41,6 +41,7 @@
 #include "gamemgr/modmgr.h"
 #include "gamemgr/sigame.h"
 #include "gamewin.h"
+#include "hd_menu.h"
 #include "istring.h"
 #include "items.h"
 #include "keys.h"
@@ -580,6 +581,16 @@ bool Game::show_menu(bool skip) {
 	}
 	IExultDataSource mouse_data(MAINSHP_FLX, PATCH_MAINSHP, 19);
 	Mouse            menu_mouse(gwin, mouse_data);
+	Hd_menu::Bindings menu_art;
+	if ((GAME_BG || (GAME_SI && !GAME_SIB)) && Game::get_modtitle().empty()) {
+		std::string dir, limit;
+		config->value(GAME_SI ? "config/video/hd_pack_si" : "config/video/hd_pack", dir, "");
+		config->value("config/video/hd_pack_limit_mib", limit, "");
+		if (!dir.empty() && Hd_pack::Budget::parse_mib(limit) >= (GAME_SI ? 34u : 32u)) {
+			menu_art.load(dir, menushapes, menu_mouse.current_frame(), nullptr,
+						  GAME_SI ? Hd_pack::Game::serpent_isle : Hd_pack::Game::black_gate);
+		}
+	}
 
 	std::optional<Scene_view> menu_scene;
 	menu_scene.emplace(topx, topy, centerx, centery, ibuf, true);

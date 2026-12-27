@@ -29,6 +29,8 @@
 #include "font.h"
 #include "game.h"
 #include "gamewin.h"
+#include "hd_exult_rolls.h"
+#include "hd_rolls.h"
 #include "istring.h"
 #include "shapeid.h"
 
@@ -150,6 +152,10 @@ void TextScroller::load_from_stream(std::istream& stream) {
 }
 
 int TextScroller::show_line(Game_window* gwin, int left, int right, int y, int index) {
+	return show_line(gwin, left, right, y, index, nullptr);
+}
+
+int TextScroller::show_line(Game_window* gwin, int left, int right, int y, int index, Hd_rolls* art) {
 	Shape_manager* sman = Shape_manager::get_instance();
 
 	// The texts used in the main menu contains backslashed sequences that
@@ -179,6 +185,9 @@ int TextScroller::show_line(Game_window* gwin, int left, int right, int y, int i
 			Shape_frame* frame = shapes->get_frame(pix);
 			if (frame) {
 				sman->paint_shape(center - frame->get_width() / 2, ypos, frame);
+				if (art) {
+					art->picture(*gwin->get_win()->get_ib8(), pix, center - frame->get_width() / 2, ypos);
+				}
 				ypos += frame->get_height() + vspace;
 			}
 		} else if (!strncmp(ptr, "\\C", 2)) {
@@ -206,7 +215,11 @@ int TextScroller::show_line(Game_window* gwin, int left, int right, int y, int i
 			} else {
 				xpos = center;
 			}
-			font->draw_text(gwin->get_win()->get_ib8(), xpos, ypos, txt);
+			auto*     buffer = gwin->get_win()->get_ib8();
+			const int width  = font->draw_text(buffer, xpos, ypos, txt);
+			if (art) {
+				art->text(*buffer, txt, xpos, ypos, align, center, width, art->starts_entry(lines, index));
+			}
 			if (*ptr != '|') {
 				ypos += font->get_text_height() + vspace;
 			}
@@ -234,6 +247,10 @@ int TextScroller::show_line(Game_window* gwin, int left, int right, int y, int i
 }
 
 bool TextScroller::run(Game_window* gwin) {
+	return run(gwin, Source::game);
+}
+
+bool TextScroller::run(Game_window* gwin, Source source) {
 	gwin->clear_screen();
 	gwin->show(true);
 
@@ -247,6 +264,39 @@ bool TextScroller::run(Game_window* gwin) {
 		gwin->clear_screen();
 		gwin->show(true);
 		return false;
+	}
+	Hd_rolls artwork;
+	Hd_roll_border border;
+	auto*    window = gwin->get_win();
+	// Launcher rolls use Exult's own font and extras, before game selection.
+	if (source != Source::game && shapes && font && window->in_scene_mode()) {
+		const auto dir = get_system_path("<DATA>/exult-menu/rolls");
+		const bool credits = source == Source::exult_credits;
+		artwork.load_launcher(dir, *font, *shapes, credits);
+		if (artwork.active()) {
+			border.show(*window, gwin->get_width(), gwin->get_height(), dir + (credits ? "/credits.png" : "/quotes.png"));
+		}
+	} else if (translate_menu_chars && shapes && font && (GAME_BG || (GAME_SI && !GAME_SIB))
+		&& Game::get_modtitle().empty() && window->in_scene_mode()
+		&& gwin->get_width() == 320 && gwin->get_height() == 200) {
+		std::string dir, limit, fonts;
+		config->value(GAME_SI ? "config/video/hd_pack_si" : "config/video/hd_pack", dir, "");
+		config->value("config/video/hd_pack_limit_mib", limit, "");
+		config->value("config/gameplay/fonts", fonts, "original");
+		Pentagram::tolower(fonts);
+		const bool credits = std::any_of(lines.begin(), lines.end(), [](const auto& line) {
+			return line.find("\\P") != std::string::npos;
+		});
+		// The parent menu may still hold up to 24 MiB. Quotations need
+		// just the atlas and line buffer, credits also use the four plates.
+		if (!dir.empty() && Hd_pack::Budget::parse_mib(limit) >= (credits ? 52u : 32u)) {
+			artwork.load(dir, *font, *shapes, credits, fonts != "disabled",
+						 GAME_SI ? Hd_pack::Game::serpent_isle : Hd_pack::Game::black_gate);
+		}
+	}
+	auto* art = artwork.active() ? &artwork : nullptr;
+	if (art) {
+		window->get_ib8()->enable_detail();
 	}
 	bool      looping  = true;
 	bool      complete = false;
@@ -263,7 +313,7 @@ bool TextScroller::run(Game_window* gwin) {
 			if (curline == maxlines) {
 				break;
 			}
-			ypos = show_line(gwin, topx, topx + 320, ypos, curline++);
+			ypos = show_line(gwin, topx, topx + 320, ypos, curline++, art);
 			if (ypos < topy) {    // If this line doesn't appear, don't show it
 								  // next time
 				++startline;
@@ -276,6 +326,7 @@ bool TextScroller::run(Game_window* gwin) {
 			}
 		} while (ypos < endy);
 		gwin->show(true);
+		int phase = 0;
 		do {
 			// this could be a problem when too many events are produced
 			while (SDL_PollEvent(&event)) {
@@ -297,6 +348,21 @@ bool TextScroller::run(Game_window* gwin) {
 					break;
 				default:
 					break;
+				}
+			}
+			if (art && looping && incr) {
+				// Preserve the 120 ms logical step. Slide the sampled scene
+				// one output row per quarter step, dropping late subframes.
+				const auto now = SDL_GetTicks();
+				if (now < next_time) {
+					const auto remaining = next_time - now;
+					const int  step = remaining < incr ? int((incr - remaining) * Hd_cell::scale / incr) : 0;
+					if (step > phase) {
+						phase = step;
+						window->show_scroll_step(phase);
+					} else {
+						SDL_Delay(1);
+					}
 				}
 			}
 		} while (next_time > SDL_GetTicks());

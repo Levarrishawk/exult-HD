@@ -264,6 +264,10 @@ private:
 	bool                                              scaler_gpu_enabled      = true;
 	bool                                              scaler_gpu_world_failed = false;
 	bool                                              show_scaled_gpu(int x, int y, int w, int h);
+	bool detail_loaded = false;
+	bool detail_visible = false;
+	bool detail_presented = false;    // screen_texture_a holds the current resolved HD world.
+	bool show_detail();
 	static ScalerVector                               p_scalers;
 	static std::map<uint32, Image_window::Resolution> p_resolutions;
 	static bool                                       any_res_allowed;
@@ -411,7 +415,7 @@ protected:
 											 // screen_texture and contains the current full frame being displayed
 
 	// Update screen_texture_a with the dirtyRect changes made to screen_texture and render fullRect of screen_texture_a
-	void UpdateRect(SDL_FRect* dirtyRect, SDL_FRect* fullRect, bool for_screenshot, bool already_updated = false);
+	bool UpdateRect(SDL_FRect* dirtyRect, SDL_FRect* fullRect, bool for_screenshot, bool already_updated = false);
 
 	SDL_Surface* paletted_surface;    // Surface that palette is set on (Example
 									  // res) - Never null
@@ -451,6 +455,10 @@ protected:
 	// Scale factor the current game scaler would apply to layer, or
 	// 1 if the layer should just be uploaded 1:1 (arb / GPU scalers).
 	int layer_render_scale(const Layer& layer) const;
+	bool layer_uses_detail(const Layer& layer) const;
+	bool ensure_world_textures(int w, int h);
+	void bind_world_buffer();
+	bool resize_world(int width, int height, int iw, int ih);
 	// Run the current (member) scaler on a guard-banded 8-bit source surface
 	// into a 32-bit destination surface, by temporarily repointing the
 	// scaling state.  Returns false if the current scaler can't be used this
@@ -611,6 +619,8 @@ public:
 	}
 
 	void screen_to_game(int sx, int sy, bool fast, int& gx, int& gy);
+	void mouse_position(int& gx, int& gy, bool fast);
+	void mouse_position(int& gx, int& gy, bool fast, int& sx, int& sy);
 
 	void game_to_screen(int gx, int gy, bool fast, int& sx, int& sy);
 
@@ -636,6 +646,17 @@ public:
 
 	Image_buffer* get_ibuf() {
 		return ibuf;
+	}
+
+	void enable_world_detail(bool enabled);
+	bool present_cursor();
+	bool toggle_world_detail();
+	bool using_classic_art() const {
+		return ibuf->hd && !detail_visible;
+	}
+
+	bool using_world_detail() const {
+		return ibuf->hd && detail_visible && !scene_mode;
 	}
 
 	int get_start_x() {
@@ -703,6 +724,7 @@ public:
 
 	// Repaint rectangle.
 	void show(int x, int y, int w, int h);
+	void show_scroll_step(int phase);
 
 	void toggle_fullscreen();
 
@@ -860,6 +882,7 @@ public:
 	// get_game_height() report the scene size so existing centring math lines up
 	// with the scene buffer.
 	void set_scene_mode(bool on, int scene_w = 0, int scene_h = 0, int layer_handle = -1) {
+		detail_presented   = false;
 		scene_mode         = on;
 		scene_game_width   = scene_w;
 		scene_game_height  = scene_h;

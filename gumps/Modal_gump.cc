@@ -22,6 +22,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "exult_flx.h"
 #include "game.h"
 #include "gamewin.h"
+#include "hd_controls.h"
+#include "hd_setup.h"
 #include "istring.h"
 #include "misc_buttons.h"
 #include "palette.h"
@@ -278,6 +280,11 @@ void Modal_gump::paint() {
 		ib->draw_beveled_box(
 				backrect.x + 1, backrect.y + 1, backrect.w - 2, backrect.h - 2, 1, procedural_colours.Background,
 				procedural_colours.Highlight, procedural_colours.Highlight2, procedural_colours.Shadow, procedural_colours.Shadow);
+		if (Hd_setup::active) {
+			Hd_setup::paint(ib, backrect.x, backrect.y, backrect.w, backrect.h, Hd_setup::Surface::panel);
+		} else if (procedural_colours.Background == 142) {
+			Hd_controls::bevel(ib, backrect.x, backrect.y, backrect.w, backrect.h, Hd_controls::Surface::panel);
+		}
 	} else {
 		// Not a procedurally drawn gump but the popup message code needs
 		// backrect filled

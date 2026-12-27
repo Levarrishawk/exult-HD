@@ -36,6 +36,7 @@
 #include "gamemgr/modmgr.h"
 #include "gamewin.h"
 #include "gumps/Gamemenu_gump.h"
+#include "hd_exult_menu.h"
 #include "ibuf8.h"
 #include "ignore_unused_variable_warning.h"
 #include "items.h"
@@ -400,15 +401,15 @@ BaseGameInfo* ExultMenu::show_mods_menu(ModManager* selgame) {
 		std::cerr << "Exult.flx file is corrupted. Please reinstall Exult." << std::endl;
 		throw quit_exception();
 	}
+	if (exultlogo->get_detail()) {
+		ibuf->enable_detail();
+	}
 	const int logox = centerx - exultlogo->get_width() / 2;
 	const int logoy = centery - exultlogo->get_height() / 2;
 
 	do {
-		// Interferes with the menu.
 		sman->paint_shape(logox, logoy, exultlogo);
-		font->draw_text(
-				gwin->get_win()->get_ib8(), gwin->get_win()->get_end_x() - font->get_text_width(VERSION),
-				gwin->get_win()->get_end_y() - font->get_text_height() - 5, VERSION);
+		Hd_exult_menu::paint_version(ibuf, *font, gwin->get_win()->get_end_x(), gwin->get_win()->get_end_y(), VERSION);
 		const int choice = menu->handle_events(gwin);
 		switch (choice) {
 		case -10:    // The incompatibility notice; do nothing
@@ -493,6 +494,10 @@ BaseGameInfo* ExultMenu::run() {
 	}
 	IExultDataSource mouse_data(BUNDLE_CHECK(BUNDLE_EXULT_FLX, EXULT_FLX), EXULT_FLX_POINTERS_SHP);
 	Mouse            mouse(gwin, mouse_data);
+	// These bindings must go away before the menu pointer and fonts do.
+	Hd_exult_menu artwork(
+			get_system_path("<DATA>/exult-menu"), exult_flx, mouse.current_frame(),
+			{font.get(), fonton.get(), navfont.get(), navfonton.get()});
 
 	// Must check this or it will crash as midi
 	// may not be initialised
@@ -512,6 +517,9 @@ BaseGameInfo* ExultMenu::run() {
 		int        splash_topx = 0;
 		int        splash_topy = 0;
 		Scene_view logo_scene(splash_topx, splash_topy, centerx, centery, ibuf, false, 320, 200);
+		if (exultlogo->get_detail()) {
+			ibuf->enable_detail();
+		}
 		const int  logox = centerx - exultlogo->get_width() / 2;
 		const int  logoy = centery - exultlogo->get_height() / 2;
 		sman->paint_shape(logox, logoy, exultlogo);
@@ -519,7 +527,11 @@ BaseGameInfo* ExultMenu::run() {
 		wait_delay(2000);
 	}
 
+	const auto* splash = exultlogo->get_detail();
 	exultlogo = exult_flx.get_shape(EXULT_FLX_EXULT_LOGO_SHP, 1);
+	if (!exultlogo) {
+		throw quit_exception();
+	}
 
 	int       first_game  = 0;
 	const int num_choices = gamemanager->get_game_count() - 1;
@@ -544,6 +556,9 @@ BaseGameInfo* ExultMenu::run() {
 	do {
 		if (!menu_scene) {
 			menu_scene.emplace(dummy_topx, dummy_topy, centerx, centery, ibuf, true, scene_w, scene_h);
+			if (exultlogo->get_detail()) {
+				ibuf->enable_detail();
+			}
 			calc_win();
 			last_page = num_choices - num_choices % pagesize;
 			logox     = centerx - exultlogo->get_width() / 2;
@@ -556,11 +571,14 @@ BaseGameInfo* ExultMenu::run() {
 		if (!menu) {
 			menu = create_main_menu(first_game);
 		}
-		// Interferes with the menu.
-		sman->paint_shape(logox, logoy, exultlogo);
-		font->draw_text(
-				gwin->get_win()->get_ib8(), gwin->get_win()->get_end_x() - font->get_text_width(VERSION),
-				gwin->get_win()->get_end_y() - font->get_text_height() - 5, VERSION);
+		// The first row leaves the center clear. Use the bright artwork there
+		// but retain the original, subdued backing for lists drawn over it.
+		if (num_choices < 2 && splash && exultlogo->get_detail()) {
+			ibuf->paint_rle(logox, logoy, exultlogo->get_data(), splash);
+		} else {
+			sman->paint_shape(logox, logoy, exultlogo);
+		}
+		Hd_exult_menu::paint_version(ibuf, *font, gwin->get_win()->get_end_x(), gwin->get_win()->get_end_y(), VERSION);
 		const int choice = menu->handle_events(gwin);
 
 		switch (choice) {
@@ -588,7 +606,7 @@ BaseGameInfo* ExultMenu::run() {
 			TextScroller credits(
 					BUNDLE_CHECK(BUNDLE_EXULT_FLX, EXULT_FLX), EXULT_FLX_CREDITS_TXT, fontManager.get_font("CREDITS_FONT"),
 					exult_flx.extract_shape(EXULT_FLX_EXTRAS_SHP));
-			credits.run(gwin);
+			credits.run(gwin, TextScroller::Source::exult_credits);
 			gwin->clear_screen(true);
 			gpal->apply();
 		} break;
@@ -599,7 +617,7 @@ BaseGameInfo* ExultMenu::run() {
 			TextScroller quotes(
 					BUNDLE_CHECK(BUNDLE_EXULT_FLX, EXULT_FLX), EXULT_FLX_QUOTES_TXT, fontManager.get_font("CREDITS_FONT"),
 					exult_flx.extract_shape(EXULT_FLX_EXTRAS_SHP));
-			quotes.run(gwin);
+			quotes.run(gwin, TextScroller::Source::exult_quotes);
 			gwin->clear_screen(true);
 			gpal->apply();
 		} break;

@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NPC frame audit • The Black Gate</title>
+<style>
+:root{color-scheme:dark;--gold:#e6c384;--rule:#354352;--teal:#9bd0be;--muted:#b7c2cf}
+*{box-sizing:border-box}
+body{margin:auto;max-width:1220px;background:#0e151c;color:#f1e9da;padding:32px 4vw 72px;font:16px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+h1,h2{font:normal 2rem Georgia,serif;margin:6px 0}h1{font-size:clamp(2.2rem,5vw,3.6rem)}
+header,nav,.tools,.bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+nav{gap:16px}a,small,summary{color:var(--gold);text-underline-offset:4px}
+small{font-weight:600;letter-spacing:.12em;text-transform:uppercase}
+p{color:var(--muted);margin:8px 0}strong{color:#f1e9da}
+header,section{border-bottom:1px solid var(--rule);padding:20px 0}
+#metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(144px,1fr));gap:12px;margin:10px 0 19px}
+#metrics div{background:#1b2631;padding:13px;border-radius:6px;font-size:.9rem;color:var(--muted)}
+b{color:var(--teal);display:block;font:normal 2.1rem Georgia,serif}
+p.stat{color:var(--teal)}
+button,input,select{font:inherit;background:#182633;color:#f1e9da;border:1px solid #445468;border-radius:5px;padding:7px 11px;max-width:100%}
+button,summary,select{cursor:pointer}button:hover,select:hover{border-color:var(--gold)}
+[aria-pressed=true]{background:var(--gold);color:#111b23}
+.tools{justify-content:start;margin:12px 0}
+#evidence img{width:100%;display:block;border:1px solid var(--rule);max-height:63vh;object-fit:contain;background:#343434}
+#table{max-height:440px;overflow:auto}
+table{border-collapse:collapse;width:100%}td,th{padding:8px 10px;text-align:left;border-bottom:1px solid var(--rule)}
+td{font-size:.92rem}th{font-weight:500;color:var(--gold);position:sticky;top:0;background:#1b2631}
+#people{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px}
+figure{margin:0;background:#1b2631;padding:10px;border:1px solid var(--rule);border-radius:6px}
+figure div{height:190px;display:grid;place-items:center;background:#343434}
+figure img,canvas{max-width:100%;max-height:188px;object-fit:contain}canvas{image-rendering:pixelated}
+figcaption{margin-top:9px;text-align:center}
+details{margin-top:10px}
+</style>
+<header><div><small>Exult HD &nbsp; / &nbsp; The Black Gate</small><h1>NPC frame audit</h1></div>
+<nav><a href="npc-frames.csv">Frames CSV</a><a href="npc-roster.csv">Roster CSV</a><a href="index.html">World audit</a></nav></header>
+<main>
+<section>
+<div id="metrics"></div>
+<p id="result" class="stat"></p>
+<p id="scope"></p><p id="scripts"></p>
+<details><summary>Checks and limitations</summary>
+<p id="checks"></p>
+<p>A shape is the body an actor uses. A frame is one stored pose. The renderer looks for personal art first. Newly created actors and clones without a matching NPC number use the shared pose when available. Reflected directions reuse source poses.</p>
+<p>The scan reads the original starting roster and inventories, map and trigger records. The Usecode check detects literal shapes passed directly to object creation. It does not resolve every variable, array, target, transformation, save or mod. A script reference alone does not establish that the scene occurred in play.</p>
+</details></section>
+<section id="evidence" hidden>
+<small>Controlled renderer test</small><h2>Named and generic actors</h2>
+<div class="tools"><button id="warriors">Gargoyle warrior</button><button id="copies">Clone cases</button><button id="compare">Show Classic</button></div>
+<p id="legend"></p><a id="enlarge" target="_blank" rel="noopener"><img id="sheet" alt=""></a>
+</section>
+<section><h2>Body and pose inspector</h2>
+<p>Choose any actor to see who shares their body. The original art is shown alongside the installed HD sprites. The inspector reads the local pack’s color PNGs.</p>
+<div class="tools">
+<select id="shape" aria-label="Shape"></select><select id="actor" aria-label="Find by actor"></select>
+<button id="prev" aria-label="Previous pose">←</button><select id="pose" aria-label="Frame"></select><button id="next" aria-label="Next pose">→</button>
+</div><p id="finding" role="status"></p><div id="people"></div></section>
+<section><div class="bar"><h2>Starting roster</h2><input id="filter" type="search" placeholder="Name, NPC or shape" aria-label="Filter roster"></div>
+<div id="table"><table><thead><tr><th>NPC</th><th>Character</th><th>Shape</th><th>Personal poses</th><th>State</th></tr></thead><tbody id="body"></tbody></table></div></section>
+</main>
+<script>
+const {stats:s,groups,colorPath,palette}=/*AUDIT_DATA*/;
+const get=id=>document.getElementById(id), fmt=n=>n.toLocaleString('en-US');
+function add(parent,type,text){
+    const node=document.createElement(type);
+    if(text!==undefined)node.textContent=text;
+    parent.append(node);
+    return node;
+}
+for(const [value,title] of [[s.frames,'Stored poses'],[s.shapes,'Body shapes'],[s.active,'Active actors'],[s.personal,'Personal overrides'],[s.missing,'Missing active poses']]){
+    const box=add(get('metrics'),'div');add(box,'b',fmt(value));box.append(title);
+}
+const users=groups.flatMap(g=>g.users).sort((a,b)=>a.npc-b.npc);
+const label=a=>'#'+a.npc+' '+(a.name||'Unnamed');
+get('result').textContent=(s.missing?'Some starting actors lack personal coverage.':'All active starting actors in this set have every nonempty pose covered.')+
+    ' Unused slots in scope — '+(users.filter(a=>a.unused).map(a=>label(a)+' (shape '+a.id+')').join(', ')||'none')+'.';
+get('scope').textContent=fmt(s.shared)+' of '+fmt(s.frames)+' poses have shared HD artwork. Across '+s.roster+' actor records, the audit found '+s.placed+' direct map placements, '+s.inventory+' NPC inventory references and '+s.spawnMatches+' of '+fmt(s.eggs)+' monster or item triggers targeting these shapes.';
+const direct=s.calls.direct.map(c=>'shape '+c.id+' in '+c.fn);
+get('scripts').textContent='Usecode contains '+(direct.length?'a direct creation call for '+direct.join(', '):'no direct creation calls for these shapes')+'. The clone call in '+s.calls.clones.join(', ')+' uses its target’s body.';
+get('checks').textContent=(s.checked?'Exult confirmed the starting roster and checked all '+fmt(s.personal)+' personal entries and their shared lookups in both orientations. ':'')+'The script scan covered '+fmt(s.calls.functions)+' functions. '+s.calls.computed+' object creation calls took computed arguments.';
+if(s.checked){
+    const panel=get('evidence');panel.hidden=false;
+    let row=0,classic=false;
+    function scene(){
+        const file=(row?'clones':'gargoyles')+(classic?'-classic':'-hd')+'.png';
+        get('sheet').src=get('enlarge').href=file;
+        get('legend').textContent=row?'Columns show Sentri, Tseramed, Chantu and Lord British. The rows show an unnamed copy, the named actor and the named actor mirrored.':'Left to right — unnamed warrior, Inforlem, Forbrak and Horffe. Rows show frames 0, 28 and its reflection. The script in 0x697 requests frame 28.';
+        get('sheet').alt=get('legend').textContent;
+        get('warriors').setAttribute('aria-pressed',row===0);
+        get('copies').setAttribute('aria-pressed',row===1);
+        get('compare').textContent=classic?'Show HD':'Show Classic';
+    }
+    get('warriors').onclick=()=>{row=0;scene()};
+    get('copies').onclick=()=>{row=1;scene()};
+    get('compare').onclick=()=>{classic=!classic;scene()};
+    scene();
+}
+const shape=get('shape'),pose=get('pose'),actor=get('actor'),colors=atob(palette);
+const option=(select,value,label)=>{add(select,'option',label).value=value};
+for(const g of groups)option(shape,g.id,g.id+' · '+g.name);
+option(actor,'','Find an actor');
+for(const a of users)option(actor,a.npc,label(a)+(a.unused?' (unused)':''));
+const selected=()=>groups.find(g=>g.id===Number(shape.value));
+function render(){
+    const g=selected(),f=g.frames.find(f=>f.n===Number(pose.value)),cards=get('people');
+    cards.replaceChildren();
+    get('finding').textContent=g.id+'.'+f.n+'  ·  '+g.frames.length+' stored poses  ·  '+f.overrides.length+' personal sprites for this pose'+(g.direct.length?'  ·  Scripted creation for this shape':'');
+    const card=caption=>{
+        const figure=add(cards,'figure'),box=add(figure,'div');
+        add(figure,'figcaption',caption);
+        return box;
+    };
+    const cv=add(card('Classic'),'canvas');
+    cv.width=f.w;cv.height=f.h;cv.style.width=4*f.w+'px';cv.style.height=4*f.h+'px';
+    const ctx=cv.getContext('2d'),im=ctx.createImageData(f.w,f.h),px=atob(f.pixels);
+    for(let i=0;i<px.length;i++){
+        const c=px.charCodeAt(i);if(c===255)continue;
+        for(let j=0;j<3;j++)im.data[i*4+j]=colors.charCodeAt(3*c+j);
+        im.data[i*4+3]=255;
+    }
+    ctx.putImageData(im,0,0);
+    function hd(box,key,caption){
+        const img=add(box,'img');img.alt=caption;
+        img.src=colorPath+'/'+key+g.id+'_'+f.n+'.png';
+        img.style.width=4*f.w+'px';img.style.height=4*f.h+'px';
+    }
+    if(f.shared)hd(card('Shared HD'),'',g.name+' shared artwork');
+    for(const a of g.users.filter(a=>!a.unused).sort((a,b)=>Number(b.npc===Number(actor.value))-Number(a.npc===Number(actor.value)))){
+        const box=card(label(a));
+        if(!f.overrides.includes(a.npc)){box.textContent='No personal art';continue}
+        hd(box,'npc'+a.npc+'_',label(a));
+    }
+}
+function choose(id,n){
+    shape.value=String(id);pose.replaceChildren();
+    const g=selected();
+    for(const f of g.frames)option(pose,f.n,'Frame '+f.n);
+    pose.value=String(g.frames.some(f=>f.n===n)?n:g.frames[0].n);
+    render();
+}
+shape.onchange=()=>{actor.value='';choose(Number(shape.value))};
+actor.onchange=()=>{const a=users.find(a=>String(a.npc)===actor.value);if(a)choose(a.id,a.pose&31);else render()};
+pose.onchange=render;
+function step(n){const v=selected().frames;choose(selected().id,v[(pose.selectedIndex+n+v.length)%v.length].n)}
+get('prev').onclick=()=>step(-1);
+get('next').onclick=()=>step(1);
+function openPose(){
+    const [id,n]=location.hash.slice(1).split('.').map(Number);
+    if(groups.some(g=>g.id===id)){
+        actor.value='';choose(id,n);shape.scrollIntoView({block:'center'});
+    }else if(groups.length)choose(groups.find(g=>g.id===274)?.id??groups[0].id,28);
+}
+openPose();
+window.addEventListener('hashchange',openPose);
+function roster(){
+    const table=get('body'),q=get('filter').value.toLowerCase().replace(/^#/,'');
+    table.replaceChildren();
+    for(const a of users){
+        if(q && !a.name.toLowerCase().includes(q) && String(a.id)!==q && String(a.npc)!==q)continue;
+        const tr=add(table,'tr');
+        add(tr,'td',a.npc);
+        add(add(tr,'td'),'button',a.name||'Unnamed').onclick=()=>{actor.value=String(a.npc);actor.onchange();shape.scrollIntoView()};
+        add(tr,'td',a.id);add(tr,'td',a.covered+' / '+a.total);
+        add(tr,'td',a.unused?'Unused':a.missing.length?'Missing poses':'Covered');
+    }
+}
+get('filter').oninput=roster;
+roster();
+</script>
+</html>

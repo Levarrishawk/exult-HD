@@ -87,9 +87,7 @@ inline void Chunk_terrain::paint_tile(
 		int tilex, int tiley    // Tile within chunk.
 ) {
 	Shape_frame* shape = get_shape(tilex, tiley);
-	if (shape && !shape->is_rle()) {    // Only do flat tiles.
-		rendered_flats->copy8(shape->get_data(), c_tilesize, c_tilesize, tilex * c_tilesize, tiley * c_tilesize);
-	} else if (shape && shape->is_rle()) {
+	if (shape && shape->is_rle()) {
 		// Still want to draw a flat tile under rle shapes to fix black gaps in
 		// ice caves The original didn't clear it's frame buffer and gaps
 		// wouldn't normally be visible not going to replicate the original's
@@ -124,10 +122,14 @@ inline void Chunk_terrain::paint_tile(
 				}
 			}
 		}
-
-		// Got a flat so draw it
-		if (shape) {
-			rendered_flats->copy8(shape->get_data(), c_tilesize, c_tilesize, tilex * c_tilesize, tiley * c_tilesize);
+	}
+	if (shape) {
+		const int x = tilex * c_tilesize;
+		const int y = tiley * c_tilesize;
+		rendered_flats->copy8(shape->get_data(), c_tilesize, c_tilesize, x, y);
+		if (const auto* detail = shape->get_detail()) {
+			rendered_flats->enable_detail();
+			rendered_flats->paint_flat_detail(*detail, x, y, tilex, tiley);
 		}
 	}
 }

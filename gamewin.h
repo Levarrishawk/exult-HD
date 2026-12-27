@@ -262,6 +262,7 @@ public:
 		return r.intersect(wr);
 	}
 
+	bool zoom_world(float wheel);
 	// Resize event occurred.
 	void resized(
 			unsigned int neww, unsigned int newh, bool newfs, unsigned int newgw, unsigned int newgh, unsigned int newsc,

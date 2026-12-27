@@ -31,9 +31,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "exult.h"
 #include "exult_flx.h"
 #include "fnames.h"
+#include "font.h"
 #include "game.h"
 #include "gameclk.h"
 #include "gamewin.h"
+#include "hd_glyphs.h"
 #include "items.h"
 #include "msgfile.h"
 #include "touchui.h"
@@ -319,6 +321,125 @@ Notebook_gump::~Notebook_gump() {
 	}
 }
 
+namespace {
+	// Cheat mode puts coordinates over the end of long timestamps. Fit
+	// the two runs into separate columns without changing the indexed text
+	// positions. Check the glyphs against the original fonts before use.
+	bool journal_column(Hd_frame& line, Font& face, const Hd_glyphs& atlas, const char* text, int x, int y, int room) {
+		const int width = face.get_text_width(text);
+		if (width <= 0 || width > 512 || x + room > line.width || y + atlas.cell_height() > line.height) {
+			return false;
+		}
+		constexpr int k = Hd_samples::side;
+		const int fit = std::min(width, room);
+		int pen = 0;
+		for (auto* p = text; *p; ++p) {
+			const auto c = static_cast<unsigned char>(*p);
+			const int advance = face.get_text_width(p, 1);
+			if (c != ' ') {
+				auto* src = face.get_glyph(c);
+				Hd_frame glyph{};
+				if (!src || !src->is_rle() || !src->get_data() || src->get_height() != atlas.cell_height()
+					|| src->get_xleft() || src->get_yabove() != atlas.baseline()
+					|| !atlas.expand(c, src->get_width(), src->get_data(), src->get_size(), glyph, true)) {
+					return false;
+				}
+				const int start = pen * k * fit / width;
+				for (int u = 0; u < glyph.width * k * fit / width && start + u < room * k; ++u) {
+					const int sx = u * width / fit;
+					const int dx = x * k + start + u;
+					for (int v = 0; v < glyph.height * k; ++v) {
+						const auto ink = glyph.samples[v / k * glyph.width + sx / k].pixels[v % k * k + sx % k];
+						if (ink != 255) {
+							line.samples[(y + v / k) * line.width + dx / k].pixels[v % k * k + dx % k] = ink;
+						}
+					}
+				}
+			}
+			if (advance < 0) {
+				return false;
+			}
+			pen += advance;
+		}
+		return true;
+	}
+
+	bool journal_header(Image_buffer8* dst, Hd_frame& line, const char* date, const char* location) {
+		const auto* scope = Hd_glyphs::Scope::active;
+		if (!scope || !scope->parchment || scope->target != dst || !scope->captions) {
+			return false;
+		}
+		auto* manager = Shape_manager::get_instance();
+		auto date_font = manager->get_font(2);
+		auto location_font = manager->get_font(4);
+		line = Hd_frame{122, 8, 0, 0, std::vector<Hd_cell>(122 * 8)};
+		line.samples.resize(line.cells.size());
+		for (auto& cell : line.cells) {
+			cell.valid = true;
+		}
+		for (auto& sample : line.samples) {
+			sample.pixels.fill(255);
+		}
+		return date_font && location_font
+			&& journal_column(line, *date_font, scope->atlas, date, 0, 0, 74)
+			&& journal_column(line, *location_font, *scope->captions, location, 78, 1, 39);
+	}
+
+	// Paint ink over the actual sheet. A transparent sample leaves the
+	// vellum (or a previous letter) intact. Preserve the original fill for
+	// Classic, including the scratch target used while editing.
+	void journal_mark(Image_buffer8* dst, int x, int y, int w, int h, unsigned char pixel, bool automatic = false) {
+		const auto* scope = Hd_glyphs::Scope::active;
+		if (!scope || !scope->parchment || scope->target != dst) {
+			dst->fill8(pixel, w, h, x, y);
+			return;
+		}
+		constexpr int k = Hd_samples::side;
+		const bool caret = w == 1;
+		const int rows = caret ? h : 3;
+		Hd_frame stroke{w, rows, 0, caret ? 0 : 1, std::vector<Hd_cell>(w * rows)};
+		stroke.sampled_opacity = true;
+		stroke.samples.resize(w * rows);
+		for (auto& cell : stroke.cells) {
+			cell.valid = true;
+		}
+		const Hd_ink dark = hd_color(0, 92, 46, 21);
+		const Hd_ink gold = hd_color(0, 205, 144, 56);
+		const Hd_ink ink = automatic ? hd_color(0, 18, 100, 65) : hd_color(0, 47, 64, 124);
+		for (int v = 0; v < rows * k; ++v) {
+			for (int u = 0; u < w * k; ++u) {
+				Hd_ink c = 255;
+				if (caret) {
+					// A slim verdigris pen stroke with small serifs.
+					const int end = std::min(v, rows * k - 1 - v);
+					if (end < 3 || (u >= 1 && u <= 5)) {
+						c = end < 2 || u == 1 ? hd_color(0, 11, 55, 44) : hd_color(0, 20, 120, 82);
+					}
+				} else {
+					// Green for automatic notes, blue for player notes. Two
+					// tapered rules meet at a small gilt lozenge.
+					const int edge = std::min(u, w * k - 1 - u);
+					const int mid = w * k / 2 - edge;
+					const int dy = std::abs(2 * v + 1 - rows * k);
+					const int diamond = mid + dy;
+					if (diamond <= 24) {
+						c = diamond <= 14 ? ink : diamond <= 19 ? gold : dark;
+					} else if (std::abs(mid - 33) + dy <= 8 || std::abs(edge - 6) + dy <= 7) {
+						c = dark;
+					} else if (mid > 39 && edge > 13 && dy <= 3) {
+						c = ink;
+					} else if (mid > 42 && mid < 122 && dy == 9) {
+						c = gold;
+					}
+				}
+				stroke.samples[v / k * w + u / k].pixels[v % k * k + u % k] = c;
+			}
+		}
+		Image_buffer8::Sampled_opacity_scope overlay(*dst, x, y, &stroke);
+		dst->fill8(pixel, w, h, x, y);
+	}
+}
+
 /*
  *  Paint a page and find where its text ends.
  *
@@ -348,16 +469,20 @@ bool Notebook_gump::paint_page(
 		const int fontnum = 2;
 		const int yoffset = 4;
 #endif
-		sman->paint_text(fontnum, buf, x + box.x, y + pagey);
-		// when cheating show location of entry (in dec - could use sextant
-		// postions)
 		if (cheat()) {
-			snprintf(buf, sizeof(buf), "%d, %d", note->tx, note->ty);
-			sman->paint_text(4, buf, x + box.x + 80, y + pagey - yoffset);
+			char location[40];
+			snprintf(location, sizeof(location), "%d, %d", note->tx, note->ty);
+			auto* target = gwin->get_win()->get_ib8();
+			Hd_frame line{};
+			line.sampled_opacity = fontnum == 2 && journal_header(target, line, buf, location);
+			Image_buffer8::Sampled_opacity_scope overlay(*target, x + box.x, y + pagey, &line);
+			sman->paint_text(fontnum, buf, x + box.x, y + pagey);
+			sman->paint_text(4, location, x + box.x + 80, y + pagey - yoffset);
+		} else {
+			sman->paint_text(fontnum, buf, x + box.x, y + pagey);
 		}
-		// Use bright green for automatic text.
-		gwin->get_win()->fill8(
-				sman->get_special_pixel(note->gflag >= 0 ? POISON_PIXEL : CHARMED_PIXEL), box.w, 1, x + box.x, y + box.y - 3);
+		journal_mark(gwin->get_win()->get_ib8(), x + box.x, y + box.y - 3, box.w, 1,
+					 sman->get_special_pixel(note->gflag >= 0 ? POISON_PIXEL : CHARMED_PIXEL), note->gflag >= 0);
 	}
 	const char* str = note->text.c_str() + offset;
 	cursor.offset -= offset;
@@ -371,7 +496,8 @@ bool Notebook_gump::paint_page(
 		str += -endoff;
 	}
 	if (find_cursor && cursor.x >= 0) {
-		gwin->get_win()->fill8(sman->get_special_pixel(POISON_PIXEL), 1, sman->get_text_height(font), cursor.x - 1, cursor.y - 1);
+		journal_mark(gwin->get_win()->get_ib8(), cursor.x - 1, cursor.y - 1, 1, sman->get_text_height(font),
+					 sman->get_special_pixel(POISON_PIXEL));
 		curpage = pagenum;
 	}
 	offset = str - note->text.c_str();    // Return offset past end.

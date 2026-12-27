@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "StringList_widget.h"
 #include "Text_button.h"
 #include "gamewin.h"
+#include "hd_setup.h"
 
 #ifdef __GNUC__
 #	pragma GCC diagnostic push
@@ -305,6 +306,9 @@ void DropDown_widget::Button::paint() {
 
 	for (int i = 0; i < 4; i++) {
 		ib8->fill_hline8(0, 1 + i * 2, arrowx - i, arrowy - i);
+	}
+	if (Hd_setup::active) {
+		Hd_setup::paint(ib8, arrowx - 3, arrowy - 3, 7, 4, Hd_setup::Surface::arrow);
 	}
 }
 

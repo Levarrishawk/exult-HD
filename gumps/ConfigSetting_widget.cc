@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Gump_ToggleButton.h"
 #include "StringList_widget.h"
 #include "gamewin.h"
+#include "hd_setup.h"
 #include "istring.h"
 #include "items.h"
 #include "listfiles.h"
@@ -242,6 +243,9 @@ void ConfigSetting_widget::paint() {
 
 			if (bgcol != 0xff) {
 				ib->draw_box(rect.x, rect.y, rect.w, rect.h, 0, bgcol, 0xff);
+				if (Hd_setup::active) {
+					Hd_setup::paint(ib, rect.x, rect.y, rect.w, rect.h, Hd_setup::Surface::field);
+				}
 			}
 
 			// Draw label label_offset at start of line 1 pixel down

@@ -1277,6 +1277,11 @@ public:
 		lbuf->fill8(255);    // fully transparent
 		Image_buffer8* prev = gwin->push_render_target(lbuf);
 		// Paint 0-based into the layer.
+		// The bundled teleport chart uses its own projection. Leave custom
+		// minimaps untouched, including overrides for mod maps.
+		if (!mini && GAME_BG) {
+			gwin->get_gump_man()->prepare_chart(game->get_shape("sprites/cheatmap"), 1);
+		}
 		sman->paint_shape(map->get_xleft(), map->get_yabove(), map, true);
 
 		// mark current location

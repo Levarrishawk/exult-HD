@@ -51,6 +51,7 @@
 #include "gameclk.h"
 #include "gamemap.h"
 #include "gamewin.h"
+#include "hd_avatars.h"
 #include "ignore_unused_variable_warning.h"
 #include "imagewin.h"
 #include "items.h"
@@ -2098,7 +2099,26 @@ void Actor::paint() {
 		} else if (invis) {
 			paint_invisible(xoff, yoff);
 		} else {
-			paint_shape(xoff, yoff, true);
+			int art_id = npc_num;
+			// BG usecode 0x48d selects Horance's second portrait after
+			// the soul cage is destroyed. His shape and NPC number stay
+			// the same. Bit 14 selects the optional alternate HD artwork.
+			constexpr int horance = 141, freed_horance = horance | 0x4000;
+			if (GAME_BG && npc_num == horance && get_shapenum() == 519 && ucmachine
+				&& ucmachine->get_global_flag_bool(0x1aa)) {
+				const auto* frame = get_shape();
+				if (frame && frame->get_detail(freed_horance)) {
+					art_id = freed_horance;
+				}
+			}
+			// Imported Avatar numbers are assigned at runtime. Paint into the
+			// sampled plane only, keeping the actual actor and its indexed
+			// pixels unchanged for outlines, hit testing and Classic mode.
+			const auto* skin = GAME_BG && get_shapenum() >= 1024
+									   ? Hd_avatars::cache.resolve(Shape_manager::get_instance()->get_shapes(), get_shapenum(), get_framenum())
+									   : nullptr;
+			Image_buffer8::Sampled_opacity_scope avatar(*gwin->get_win()->get_ib8(), xoff, yoff, skin);
+			paint_shape(xoff, yoff, true, art_id);
 		}
 
 		paint_weapon();

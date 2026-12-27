@@ -2585,7 +2585,7 @@ USECODE_INTRINSIC(start_blocking_speech) {
 					int mx;
 					int my;
 					gwin->get_win()->screen_to_game(event.motion.x, event.motion.y, gwin->get_fastmouse(), mx, my);
-					Mouse::mouse()->move(mx, my);
+					Mouse::mouse()->move(mx, my, event.motion.x, event.motion.y);
 					Mouse::mouse_update = true;
 				}
 			}
@@ -2603,7 +2603,7 @@ USECODE_INTRINSIC(start_blocking_speech) {
 			Mouse::mouse()->show();    // Re-display mouse.
 			// Blit to screen if necessary, or if mouse changed.
 			if (!gwin->show() && Mouse::mouse_update) {
-				Mouse::mouse()->blit_dirty();
+				Mouse::mouse()->blit_cursor();
 			}
 		} while (Audio::get_ptr()->is_voice_playing());
 

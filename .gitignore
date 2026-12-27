@@ -4,6 +4,10 @@ ed.bat
 add.bat
 exult.cfg
 
+# Local HD build, game-specific settings, private artwork and captures
+/.hd-work/
+/data/exult-menu/
+
 *.sav
 exult???.pcx
 Info.plist

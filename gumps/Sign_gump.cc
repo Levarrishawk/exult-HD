@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #endif
 
 #include "Sign_gump.h"
+#include "Gump_manager.h"
 
 #include "actors.h"
 #include "game.h"
@@ -148,6 +149,7 @@ void Sign_gump::paint() {
 	// Get space between lines.
 	const int lspace = (object_area.h - num_lines * lheight) / (num_lines + 1);
 	// Paint the gump itself.
+	auto letters = gumpman->prepare_reading_layer(this, font);
 	paint_shape(x, y);
 	int ypos = y + object_area.y;    // Where to paint next line.
 	for (int i = 0; i < num_lines; i++) {

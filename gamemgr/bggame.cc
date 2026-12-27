@@ -36,6 +36,7 @@
 #include "fnames.h"
 #include "font.h"
 #include "gamewin.h"
+#include "hd_menu.h"
 #include "gump_utils.h"
 #include "imagewin/ArbScaler.h"
 #include "imagewin/imagewin.h"
@@ -49,6 +50,9 @@
 #include "shapeid.h"
 #include "touchui.h"
 #include "txtscroll.h"
+#ifdef USE_GAME_MOVIES
+#	include "win32/intro_movie.h"
+#endif
 
 #include <array>
 #include <cstring>
@@ -398,6 +402,11 @@ BG_Game::BG_Game() : shapes(ENDSHAPE_FLX, -1, PATCH_ENDSHAPE) {
 void BG_Game::play_intro() {
 	Audio* audio = Audio::get_ptr();
 	audio->stop_music();
+#ifdef USE_GAME_MOVIES
+	if (play_game_movie(Game_movie::intro, gwin, audio) != Movie_result::unavailable) {
+		return;
+	}
+#endif
 	MyMidiPlayer* midi = audio->get_midi();
 	if (midi) {
 		midi->set_timbre_lib(MyMidiPlayer::TIMBRE_LIB_INTRO);
@@ -1497,7 +1506,11 @@ Shape_frame* BG_Game::get_menu_shape() {
 void BG_Game::top_menu() {
 	// Painted into the full-screen menu scene owned by Game::show_menu().
 	Audio::get_ptr()->start_music(menu_midi, true, MyMidiPlayer::Force_None, INTROMUS);
-	sman->paint_shape(topx, topy, get_menu_shape());
+	auto* title = get_menu_shape();
+	if (title && title->get_detail()) {
+		ibuf->enable_detail();
+	}
+	sman->paint_shape(topx, topy, title);
 	pal->load(INTROPAL_DAT, PATCH_INTROPAL, 6);
 	pal->fade_in(60);
 }
@@ -1506,7 +1519,11 @@ void BG_Game::show_journey_failed() {
 	Scene_view scene(topx, topy, centerx, centery, ibuf, true);
 	pal->fade_out(50);
 	gwin->clear_screen(true);
-	sman->paint_shape(topx, topy, get_menu_shape());
+	auto* title = get_menu_shape();
+	if (title && title->get_detail()) {
+		ibuf->enable_detail();
+	}
+	sman->paint_shape(topx, topy, title);
 	journey_failed_text();
 }
 
@@ -1586,6 +1603,27 @@ void BG_Game::end_game(bool success, bool within_game) {
 	}
 
 	audio->stop_music();
+#ifdef USE_GAME_MOVIES
+	// The menu replay and a victory share the movie. Only a completed
+	// in-game viewing gets the player's elapsed time, as in the FLIC path.
+	const auto result = play_game_movie(Game_movie::endgame, gwin, audio);
+	if (result != Movie_result::unavailable) {
+		if (within_game && result == Movie_result::finished) {
+			// Decode the first frame without presenting it to recover the
+			// original epilogue palette for the live congratulations text.
+			playfli epilogue(ENDGAME, PATCH_ENDGAME, 2);
+			epilogue.play(win, 0, 0, 0);
+			epilogue.get_palette()->set_brightness(80);
+			try {
+				show_congratulations(epilogue.get_palette());
+			} catch (const UserSkipException&) {
+				// Continue to the caller's normal victory and credits handling.
+			}
+			gwin->clear_screen(true);
+		}
+		return;
+	}
+#endif
 	MyMidiPlayer* midi = audio->get_midi();
 	if (midi) {
 		midi->set_timbre_lib(MyMidiPlayer::TIMBRE_LIB_ENDGAME);
@@ -1988,6 +2026,14 @@ bool BG_Game::new_game(Vga_file& shapes) {
 			{ PATCH_FACES,           -1},
 	};
 	faces_vga.load(source);
+	Hd_menu::Bindings creation_art;
+	auto* title = shapes.get_shape(0x2, 0);
+	if (title && title->get_detail() && scene->valid()) {
+		std::string dir;
+		config->value("config/video/hd_pack", dir, "");
+		creation_art.load(dir, faces_vga, nullptr, font.get());
+		ibuf->enable_detail();
+	}
 
 	const int max_name_len = 16;
 	char      npc_name[max_name_len + 1];
@@ -2020,6 +2066,10 @@ bool BG_Game::new_game(Vga_file& shapes) {
 	}
 	gwin->clear_screen(true);
 	pal->apply(true);
+	const auto menu_shape = [&](int x, int y, Shape_frame* frame) {
+		Image_buffer8::Sampled_opacity_scope art(*ibuf, x, y, frame ? frame->get_detail() : nullptr);
+		sman->paint_shape(x, y, frame, false, transto.data());
+	};
 	if (Mouse::mouse() && !Mouse::use_touch_input) {    // If not primarily touch input
 		Mouse::mouse()->show(transto.data());           // Attempt to make the mouse
 														// visible initially
@@ -2041,10 +2091,10 @@ bool BG_Game::new_game(Vga_file& shapes) {
 				Mouse::mouse()->hide();
 			}
 			gwin->clear_screen();
-			sman->paint_shape(topx, topy, shapes.get_shape(0x2, 0), false, transto.data());
-			sman->paint_shape(topx + 10, menuy + 10, shapes.get_shape(0xC, selected == 0), false, transto.data());
+			menu_shape(topx, topy, title);
+			menu_shape(topx + 10, menuy + 10, shapes.get_shape(0xC, selected == 0));
 			Shape_frame* sex_shape = shapes.get_shape(0xA, selected == 1);
-			sman->paint_shape(topx + 10, menuy + 25, sex_shape, false, transto.data());
+			menu_shape(topx + 10, menuy + 25, sex_shape);
 			int sex_width = sex_shape->get_width() + 10;
 			if (sex_width > 35) {
 				sex_width += 25;
@@ -2052,13 +2102,13 @@ bool BG_Game::new_game(Vga_file& shapes) {
 				sex_width = 60;
 			}
 
-			sman->paint_shape(topx + sex_width, menuy + 25, shapes.get_shape(0xB, skindata->is_female), false, transto.data());
+			menu_shape(topx + sex_width, menuy + 25, shapes.get_shape(0xB, skindata->is_female));
 
 			Shape_frame* portrait = faces_vga.get_shape(skindata->face_shape, skindata->face_frame);
 			sman->paint_shape(topx + 290, menuy + 61, portrait);
 
-			sman->paint_shape(topx + 10, topy + 180, shapes.get_shape(0x8, selected == 2), false, transto.data());
-			sman->paint_shape(centerx + 10, topy + 180, shapes.get_shape(0x7, selected == 3), false, transto.data());
+			menu_shape(topx + 10, topy + 180, shapes.get_shape(0x8, selected == 2));
+			menu_shape(centerx + 10, topy + 180, shapes.get_shape(0x7, selected == 3));
 			if (selected == 0) {
 				snprintf(disp_name, max_name_len + 2, "%s_", npc_name);
 			} else {

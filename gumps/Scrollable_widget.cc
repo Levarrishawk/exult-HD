@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Gump_button.h"
 #include "exult_flx.h"
 #include "gamewin.h"
+#include "hd_setup.h"
 #include "span.h"
 
 class Scrollablebutton : public CallbackButton<Scrollable_widget> {
@@ -279,6 +280,9 @@ void Scrollable_widget::paint() {
 		sy = scrollrect.y;
 		local_to_screen(sx, sy);
 		ibuf->draw_box(sx, sy, scrollrect.w, scrollrect.h, 0, scrollbg, 0xff);
+		if (Hd_setup::active) {
+			Hd_setup::paint(gwin->get_win()->get_ib8(), sx, sy, scrollrect.w, scrollrect.h, Hd_setup::Surface::field);
+		}
 
 		// Now work out the position
 		const int pos = ((scrollrect.h - sliderh) * get_scroll_offset()) / std::max(1, GetScrollMax());

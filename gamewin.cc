@@ -58,14 +58,28 @@
 #include "files/U7file.h"
 #include "flic/playfli.h"
 #include "fnames.h"
+#include "font.h"
 #include "game.h"
 #include "gameclk.h"
 #include "gamemap.h"
 #include "gamerend.h"
+#include "hd_avatars.h"
+#include "hd_atmosphere.h"
+#include "hd_loading.h"
+#include "hd_pack.h"
+#include "hd_rain.h"
+#include "hd_mist.h"
+#include "hd_lightning.h"
+#include "hd_water.h"
+#include "hd_clouds.h"
+#include "hd_interior.h"
+#include "hd_cavern.h"
+#include "hd_speech.h"
 #include "items.h"
 #include "keyactions.h"
 #include "keys.h"
 #include "mappatch.h"
+#include "miscinf.h"
 #include "monsters.h"
 #include "monstinf.h"
 #include "mouse.h"
@@ -325,7 +339,11 @@ Game_window::Game_window(
 	maps.push_back(map);                  // Map #0.
 	// Create window.
 	win = new Image_window8(width, height, gwidth, gheight, scale, fullscreen, scaler, fillmode, fillsclr);
+#ifdef EXULT_HD_REMASTER
+	win->set_title("Ultima VII HD Remaster");
+#else
 	win->set_title("Exult Ultima VII Engine");
+#endif
 	pal = new Palette();
 	Game_singletons::init(this);    // Everything but 'usecode' exists.
 	Shape_frame::set_to_render(win->get_ib8());
@@ -572,6 +590,85 @@ bool Game_window::is_background_track(int num) const {    // ripped out of Backg
 		   || num == Audio::game_music(8) || num == Audio::game_music(52);
 }
 
+namespace {
+	bool load_frame_due(uint32 last) {
+		return last && static_cast<uint32>(SDL_GetTicks() - last) > (Hd_loading::current ? 37u : 75u);
+	}
+
+	// Draw in the loading palette, outside the cycling range
+	// (128..207). Preserve the underlying plasma for the rest of startup.
+	void show_hd_progress(Game_window& window, Shape_manager& shapes, std::size_t done, std::size_t total) {
+		if (Hd_loading::current) {
+			Hd_loading::current->update(done, total);
+			if (!done || done == total) {
+				window.show(true);
+			} else {
+				window.cycle_load_palette();
+			}
+			return;
+		}
+		// The conversation font has a black outline and a blank '%' glyph.
+		// The smaller stats font has the complete set of numeric symbols.
+		const auto label  = shapes.get_font(0);
+		const auto digits = shapes.get_font(2);
+		if (!label || !digits) {
+			window.cycle_load_palette();
+			return;
+		}
+		auto*         win    = window.get_win();
+		constexpr int width  = 184;
+		const int     height = label->get_text_height() + 19;
+		const int     x      = (window.get_width() - width) / 2;
+		const int     y      = (window.get_height() * 2 / 3) - height / 2;
+		const int     bar    = y + height - 12;
+		const auto    pct    = std::to_string(100ULL * done / total) + "%";
+		const int     fill   = static_cast<int>(std::uint64_t(width) * done / total);
+		Image_buffer8 saved(width + 24, height + 1);
+		win->get(&saved, x - 12, y);
+
+		// A dark inset with brass trim and a pair of diamond finials.
+		win->fill8(0, width + 20, height + 1, x - 10, y);
+		win->fill8(234, width + 18, height - 2, x - 9, y + 1);
+		win->fill8(213, width + 16, height - 4, x - 8, y + 2);
+		win->fill8(254, width + 10, 1, x - 5, y + 1);
+		for (int cx : {x - 9, x + width + 8}) {
+			for (int i = -3; i <= 3; ++i) {
+				const int r = 3 - std::abs(i);
+				win->fill8(0, 2 * r + 1, 1, cx - r, bar + 2 + i);
+				if (r) {
+					win->fill8(i < 0 ? 251 : 234, 2 * r - 1, 1, cx - r + 1, bar + 2 + i);
+				}
+			}
+			win->fill8(249, 1, 1, cx, bar + 2);
+		}
+		// Use the percentage's gold for every stroke of the outlined label.
+		unsigned char ink[256];
+		std::memset(ink, 251, sizeof(ink));
+		ink[0] = 0;
+		label->paint_text(win->get_ib8(), "Loading HD artwork", x, y + 4, ink);
+		ink[0] = 251;
+		const int baseline = y + 4 + label->get_text_baseline();
+		digits->paint_text_right_aligned(win->get_ib8(), pct.c_str(), x + width, baseline - digits->get_text_baseline(), ink);
+
+		win->fill8(234, width + 4, 9, x - 2, bar - 2);
+		win->fill8(0, width + 2, 7, x - 1, bar - 1);
+		win->fill8(121, width, 5, x, bar);
+		if (fill) {
+			constexpr unsigned char gold[] = {251, 249, 248, 247, 238};
+			for (int i = 0; i < 5; ++i) {
+				win->fill8(gold[i], fill, 1, x, bar + i);
+			}
+			win->fill8(14, 1, 3, x + fill - 1, bar + 1);
+		}
+		if (!done || done == total) {
+			window.show(true);
+		} else {
+			window.cycle_load_palette();
+		}
+		win->put(&saved, x - 12, y);
+	}
+}    // namespace
+
 void Game_window::init_files(bool cycle) {
 	const uint32                      menu_mouse_only = 1u << static_cast<int>(Image_window::UiLayerMousePointer);
 	Game_window::Scoped_ui_layer_mask load_layers(this, cycle ? 0u : menu_mouse_only);
@@ -585,6 +682,62 @@ void Game_window::init_files(bool cycle) {
 
 	cycle_load_palette();
 	shape_man->load();    // All the .vga files!
+	std::string hd_path, hd_limit;
+	const auto hd_game = GAME_SI ? Hd_pack::Game::serpent_isle : Hd_pack::Game::black_gate;
+	config->value(GAME_SI ? "config/video/hd_pack_si" : "config/video/hd_pack", hd_path, "");
+	config->value("config/video/hd_pack_limit_mib", hd_limit, "");
+	int lightning_percent;
+	config->value("config/video/hd_lightning_percent", lightning_percent, 100);
+	const auto game_settings = "config/disk/game/" + Game::get_gametitle() + "/";
+	config->value(game_settings + "hd_lightning_percent", lightning_percent, lightning_percent);
+	bool environment;
+	config->value(game_settings + "hd_environment", environment, GAME_BG);
+	hd_lightning.configure(lightning_percent);
+	Hd_pack::Progress progress;
+	if (cycle) {
+		progress = [this](std::size_t done, std::size_t total) {
+			if (done && done != total && !load_frame_due(load_palette_timer)) {
+				return;
+			}
+			// Keep the window responsive without dispatching game input while
+			// shapes and actors are only partially initialized.
+			SDL_PumpEvents();
+			if (SDL_HasEvent(SDL_EVENT_QUIT)) {
+				throw quit_exception(0);
+			}
+			show_hd_progress(*this, *shape_man, done, total);
+		};
+	}
+	Hd_avatars::cache = {};
+	hd_environment = {};
+	Hd_world_lights::shapes.reset();
+	Hd_pack::gumps = {};
+	Hd_ice::cache().reset(0);
+	std::size_t spare = 0;
+	const bool loaded = (GAME_BG || (GAME_SI && !GAME_SIB)) && Game::get_modtitle().empty() && !hd_path.empty()
+						&& Hd_pack::load(hd_game, hd_path, shape_man->get_shapes(), shape_man->get_file(SF_SPRITES_VGA),
+										 shape_man->get_file(SF_FACES_VGA), hd_limit, progress, &spare, environment);
+	Hd_speech::book.reset();
+	Hd_atmosphere::swatches.fill(0);
+	if (loaded && hd_environment.enabled) {
+		Palette day;
+		day.load(PALETTES_FLX, PATCH_PALETTES, PALETTE_DAY);
+		const auto rgb = [](int v) { return std::min(255, (v * 255 + 31) / 63); };
+		for (int i = 0; i < static_cast<int>(Hd_atmosphere::swatches.size()); ++i) {
+			Hd_atmosphere::swatches[i] = hd_color(i, rgb(day.get_red(i)), rgb(day.get_green(i)), rgb(day.get_blue(i)));
+		}
+	}
+	if (loaded) {
+		std::ifstream lettering(hd_path + "/speech.txt");
+		if (const auto bytes = Hd_speech::read(lettering, spare, GAME_SI)) {
+			spare -= bytes;
+			std::cout << "HD: Speech lettering loaded, " << bytes / 1024 << " KiB." << std::endl;
+		}
+	}
+	if (loaded && GAME_BG && shape_man->have_si_shapes()) {
+		Hd_avatars::cache.configure(hd_path, *Shapeinfo_lookup::GetImportedSkins(), spare);
+	}
+	win->enable_world_detail(loaded);
 	cycle_load_palette();
 
 	const unsigned long timer = SDL_GetTicks();
@@ -919,6 +1072,7 @@ int Game_window::get_unused_npc() {
 void Game_window::resized(
 		unsigned int neww, unsigned int newh, bool newfs, unsigned int newgw, unsigned int newgh, unsigned int newsc,
 		unsigned int newsclr, Image_window::FillMode newfill, unsigned int newfillsclr) {
+	win->clear_zoom();
 	win->resized(neww, newh, newfs, newgw, newgh, newsc, newsclr, newfill, newfillsclr);
 	pal->apply(false);
 	Shape_frame::set_to_render(win->get_ib8());
@@ -937,6 +1091,25 @@ void Game_window::resized(
 		g_shortcutBar->set_changed();
 	}
 	Face_stats::UpdateButtons();
+}
+
+bool Game_window::zoom_world(float wheel) {
+	if (!main_actor || !camera_actor || !win->zoom_world(wheel)) {
+		return false;
+	}
+	// Keep the active camera (which can be remote) and discard interpolation
+	// history from the previous view. UI layers retain their logical size.
+	center_view(camera_actor->get_tile());
+	scrolltx_lp = scrolltx_l = scrolltx;
+	scrollty_lp = scrollty_l = scrollty;
+	scrolltx_lo = scrollty_lo = avposx_ld = avposy_ld = 0;
+	if (g_shortcutBar) {
+		g_shortcutBar->set_changed();
+	}
+	Face_stats::UpdateButtons();
+	paint();
+	set_painted();
+	return true;
 }
 
 /*
@@ -1057,6 +1230,16 @@ void Game_window::send_location() {
 bool Game_window::rotatecolours() {
 	Uint32        ticks       = SDL_GetTicks();
 	static Uint32 last_rotate = 0;
+	// Moving weather needs intermediate presentations while the map is still.
+	// Keep the simulation, dirty rectangles and palette cycle independent.
+	static Uint32 last_weather = 0;
+	const Uint32 interval = hd_lightning.active() ? 16 : hd_rain.raining() ? 33
+						  : hd_water.active() ? 50
+						  : hd_clouds.active() || hd_mist.active() || hd_interior.active() || hd_cavern.active() ? 80 : 0;
+	if (interval && !win->using_classic_art() && (was_painted() || ticks - last_weather >= interval)) {
+		last_weather = ticks;
+		set_painted();
+	}
 	// Rotate less often if scaling and
 	//   not paletized.
 	const int rot_speed = 100 << (win->fast_palette_rotate() ? 0 : 1);
@@ -1072,9 +1255,11 @@ bool Game_window::rotatecolours() {
 		while (ticks > last_rotate + rot_speed) {
 			last_rotate += rot_speed;
 		}
-		// Non palettized needs explicit blit.
-		if (!win->is_palettized()) {
+		// The HD texture is a palette snapshot even with an indexed source.
+		// Refresh it on the palette clock, independently of cursor movement.
+		if (!win->is_palettized() || win->using_world_detail()) {
 			set_painted();
+			last_weather = ticks;
 		}
 		return true;
 	}
@@ -1356,6 +1541,36 @@ void Game_window::init_actors() {
 // In gamemgr/modmgr.cc because it is also needed by ES.
 string get_game_identity(const char* savename, const string& title);
 
+// Closing the window during the first artwork load can leave the original
+// SI npc.dat on disk. Its inventory flags have a different meaning from
+// Exult's saved NPC records. Only select the original reader on an exact
+// match, without unpacking INITGAME again or overwriting player data.
+static bool has_initial_si_npcs() {
+	if (!GAME_SI || GAME_SIB || !Game::get_modtitle().empty() || Game::is_editing() || U7exists(MONSNPCS)
+			|| U7exists(GWINDAT) || (is_system_path_defined("<PATCH>") && U7exists(PATCH_INITGAME))) {
+		return false;
+	}
+	IFileDataSource npcs(NPC_DAT);
+	if (!npcs.good() || !npcs.getSize()) {
+		return false;
+	}
+	const auto size = npcs.getSize();
+	FlexFile   initial(INITGAME);
+	for (uint32 i = 0; i < initial.number_of_objects(); ++i) {
+		std::size_t len;
+		initial.get_entry_info(i, len);
+		// FLEX save entries include a 13-byte name before the payload.
+		if (len == size + 13) {
+			auto entry = initial.retrieve(i, len);
+			if (entry && std::memcmp(entry.get(), "npc.dat", 8) == 0) {
+				auto data = npcs.readN(size);
+				return data && npcs.good() && std::memcmp(entry.get() + 13, data.get(), size) == 0;
+			}
+		}
+	}
+	return false;
+}
+
 /*
  *  Create initial 'gamedat' directory if needed
  *
@@ -1407,6 +1622,9 @@ bool Game_window::init_gamedat(bool create) {
 		const string static_identity = get_game_identity(INITGAME, Game::get_gametitle());
 		if (static_identity != gamedat_identity) {
 			return false;
+		}
+		if (has_initial_si_npcs()) {
+			Game::set_new_game();
 		}
 		// scroll coords.
 	}
@@ -2934,6 +3152,7 @@ void Game_window::setup_game(bool map_editing) {
 
 	// Fade out & clear screen before palette change
 	pal->fade_out(c_fade_out_time);
+	Hd_loading::current.reset();
 	clear_screen(true);
 	load_palette_timer = 0;
 	load_screen_layer.reset();
@@ -3233,18 +3452,33 @@ void Game_window::setup_load_palette() {
 		}
 	}
 
+	if ((GAME_BG || (GAME_SI && !GAME_SIB)) && Game::get_modtitle().empty() && !win->using_classic_art()) {
+		std::string dir;
+		config->value(GAME_SI ? "config/video/hd_pack_si" : "config/video/hd_pack", dir, "");
+		if (!dir.empty()) {
+			std::ifstream manifest(dir + "/frames.txt");
+			const auto edition = GAME_SI ? Hd_pack::Game::serpent_isle : Hd_pack::Game::black_gate;
+			if (Hd_pack::read_header(manifest, edition, "indexed")) {
+				auto picture = std::make_unique<Hd_loading::Screen>(SDL_GetRenderer(win->get_screen_window()),
+						plasma_start_color, plasma_cycle_range);
+				if (picture->load(dir + "/loading.png")) {
+					Hd_loading::current = std::move(picture);
+					std::cout << "HD: Loading screen, " << int(plasma_cycle_range) << " palette steps." << std::endl;
+				}
+			}
+		}
+	}
 	pal->apply();
 	load_palette_timer = SDL_GetTicks();
 }
 
 void Game_window::cycle_load_palette() {
-	if (load_palette_timer == 0) {
-		return;
-	}
-	const uint32 ticks = SDL_GetTicks();
-	if (ticks > load_palette_timer + 75) {
-		for (int i = 0; i < 4; ++i) {
-			get_win()->rotate_colors(plasma_start_color, plasma_cycle_range, 1);
+	if (load_frame_due(load_palette_timer)) {
+		// Show two intermediate colors per update in HD for the same
+		// pulse period with half the jump between neighboring frames.
+		const int steps = Hd_loading::current ? 2 : 4;
+		for (int i = 1; i <= steps; ++i) {
+			get_win()->rotate_colors(plasma_start_color, plasma_cycle_range, i == steps);
 		}
 		show(true);
 

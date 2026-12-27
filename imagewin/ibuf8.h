@@ -87,9 +87,17 @@ public:
 	// Copy with translucency table.
 	void copy_hline_translucent8(
 			const unsigned char* src_pixels, int srcw, int destx, int desty, int first_translucent, int last_translucent,
-			const Xform_palette* xforms) override;
+			const Xform_palette* xforms) override {
+		copy_hline_translucent8(src_pixels, srcw, destx, desty, first_translucent, last_translucent, xforms, false);
+	}
+	void copy_hline_translucent8(
+			const unsigned char* src_pixels, int srcw, int destx, int desty, int first_translucent, int last_translucent,
+			const Xform_palette* xforms, bool clear_glass);
 	// Apply translucency to a line.
-	void fill_hline_translucent8(unsigned char val, int srcw, int destx, int desty, const Xform_palette& xform) override;
+	void fill_hline_translucent8(unsigned char val, int srcw, int destx, int desty, const Xform_palette& xform) override {
+		fill_hline_translucent8(val, srcw, destx, desty, xform, false);
+	}
+	void fill_hline_translucent8(unsigned char val, int srcw, int destx, int desty, const Xform_palette& xform, bool clear_glass);
 	// Apply translucency to a rectangle
 	void fill_translucent8(unsigned char val, int srcw, int srch, int destx, int desty, const Xform_palette& xform) override;
 	// Copy rect. with transp. color.
@@ -103,10 +111,51 @@ public:
 	void put_pixel8(unsigned char pix, int x, int y) override {
 		if (x >= clipx && x < clipx + clipw && y >= clipy && y < clipy + cliph) {
 			bits[y * line_width + x] = pix;
+			clear_detail(bits + y * line_width + x, 1);
 		}
 	}
 
-	void paint_rle(int xoff, int yoff, const unsigned char* in);
+	void paint_rle(int xoff, int yoff, const unsigned char* in, const Hd_frame* detail = nullptr);
+	void paint_detail(int xoff, int yoff, const Hd_frame& frame);
+	// Composite translucent artwork against the untouched detail plane.
+	// Keep the subsequent classic RLE writes from applying a second tint
+	// or clearing the samples under solid parts of the same sprite.
+	class Sampled_opacity_scope {
+		Image_buffer8& buffer;
+		std::unique_ptr<Hd_plane> saved;
+
+	public:
+		Sampled_opacity_scope(Image_buffer8& dst, int x, int y, const Hd_frame* frame) : buffer(dst) {
+			if (frame && frame->sampled_opacity && !frame->samples.empty() && dst.hd) {
+				dst.paint_detail(x, y, *frame);
+				saved = std::move(dst.hd);
+			}
+		}
+		~Sampled_opacity_scope() {
+			if (saved) {
+				buffer.hd = std::move(saved);
+			}
+		}
+	};
+	// Draw the original weather sprites into the indexed surface for
+	// Classic, leaving the underlying HD terrain available for relighting.
+	class Indexed_weather_scope {
+		Image_buffer8& buffer;
+		std::unique_ptr<Hd_plane> saved;
+
+	public:
+		Indexed_weather_scope(Image_buffer8& dst, bool separate) : buffer(dst) {
+			if (separate) {
+				saved = std::move(dst.hd);
+			}
+		}
+		~Indexed_weather_scope() {
+			if (saved) {
+				buffer.hd = std::move(saved);
+			}
+		}
+	};
+	void paint_flat_detail(const Hd_frame& frame, int x, int y, int tilex = 0, int tiley = 0);
 	void paint_rle_remapped(int xoff, int yoff, const unsigned char* inptr, const unsigned char*& trans);
 
 	void draw_beveled_box(

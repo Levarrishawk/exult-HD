@@ -26,8 +26,12 @@
 #include "databuf.h"
 #include "exceptions.h"
 #include "ibuf8.h"
+#include "hd_glyphs.h"
+#include "hd_speech.h"
 #include "ignore_unused_variable_warning.h"
 #include "vgafile.h"
+
+#include <optional>
 
 using std::size_t;
 using std::string;
@@ -35,6 +39,143 @@ using std::strncmp;
 using std::toupper;
 
 FontManager fontManager;
+
+Shape_frame* Font::get_glyph(unsigned char ch) const {
+	return font_shapes ? font_shapes->get_frame(ch) : nullptr;
+}
+
+static void paint_letter(const Font* font, Shape_frame* shape, unsigned char ch, int x, int y) {
+	const auto* scope = Hd_glyphs::Scope::active;
+	const Hd_glyphs* atlas = nullptr;
+	if (scope) {
+		if (scope->font == font || scope->button_font == font) {
+			atlas = &scope->atlas;
+		} else if (scope->caption_font == font) {
+			atlas = scope->captions;
+		}
+	}
+	if (atlas && shape->get_height() == atlas->cell_height() && !shape->get_xleft() && shape->get_yabove() == atlas->baseline()) {
+		Hd_frame glyph{};
+		if (atlas->expand(ch, shape->get_width(), shape->get_data(), shape->get_size(), glyph, scope->parchment)) {
+			scope->target->paint_rle(x, y, shape->get_data(), &glyph);
+			return;
+		}
+	}
+	shape->paint_rle(x, y);
+}
+
+namespace {
+	// Fit an entire line to the engine's measured advance. This preserves
+	// proportional letter spacing without moving the next keyword or line.
+	class Speech_line {
+		std::optional<Image_buffer8::Sampled_opacity_scope> painting;
+
+		static bool matches(const Hd_speech::Glyph& glyph, Shape_frame* shape) {
+			if (!shape || !shape->is_rle() || shape->get_xleft() || shape->get_width() < 3 || shape->get_width() > 32
+				|| shape->get_height() < 1 || shape->get_height() > 24) {
+				return false;
+			}
+			std::uint32_t hash = 2166136261u;
+			for (int i = 0; i < shape->get_size(); ++i) {
+				hash = (hash ^ shape->get_data()[i]) * 16777619u;
+			}
+			for (const int metric : {shape->get_width(), shape->get_height(), shape->get_yabove()}) {
+				hash = (hash ^ metric) * 16777619u;
+			}
+			return hash == glyph.hash || (glyph.alternate && hash == glyph.alternate);
+		}
+
+	public:
+		Speech_line(Font& font, Image_buffer8* dst, const char* text, int len, int x, int y, int lead, bool remapped) {
+			using namespace Hd_speech;
+			if (Scope::active == Style::none || !book || !dst || !text || remapped || lead != -2) {
+				return;
+			}
+			if (len == -1) {
+				len = static_cast<int>(std::strlen(text));
+			}
+			if (len <= 0 || len > 512) {
+				return;
+			}
+			const auto& face = (*book)[Scope::active == Style::guardian];
+			const auto* chars = reinterpret_cast<const unsigned char*>(text);
+			int width = 0, advance = 0, left = 0, right = 0;
+			for (int i = 0; i < len; ++i) {
+				if (chars[i] >= face.glyphs.size()) {
+					return;
+				}
+				const auto& g = face.glyphs[chars[i]];
+				auto* shape = font.get_glyph(chars[i]);
+				// Leave page markers in the original string for the engine.
+				// Its blank one-pixel '*' has negative advance with this
+				// font's lead and must not shrink the last visible letter.
+				if (!g.advance && blank_marker(chars[i], shape)) {
+					continue;
+				}
+				if (!g.advance || !matches(g, shape)) {
+					return;
+				}
+				left = std::min(left, advance + g.left);
+				right = std::max(right, advance + g.left + g.width);
+				width += shape->get_width() + lead;
+				advance += g.advance;
+			}
+			const int height = font.get_text_height();
+			if (width <= 0 || width > 1024 || height < 1 || height > 32 || !right) {
+				return;
+			}
+
+			// Even holes are valid samples, masking the indexed lettering
+			// underneath them. Leave the recorded RLE spans intact for Classic.
+			Hd_frame line{};
+			line.sampled_opacity = true;
+			line.width = width - lead;
+			line.height = height;
+			line.cells.resize(line.width * height);
+			line.samples.resize(line.cells.size());
+			for (auto& cell : line.cells) {
+				cell.valid = true;
+			}
+			for (auto& samples : line.samples) {
+				samples.pixels.fill(255);
+			}
+			constexpr int k = Hd_samples::side;
+			const int baseline = font.get_text_baseline() * k;
+			const int span = std::max(right, advance) - left;
+			const int target = width * k;
+			int pen = -left;
+			for (int i = 0; i < len; ++i) {
+				const auto& g = face.glyphs[chars[i]];
+				if (!g.advance) {
+					continue;    // Verified blank marker in the measurement pass.
+				}
+				const int start = pen + g.left;
+				pen += g.advance;
+				const int x0 = (start * target + span/2) / span;
+				const int x1 = ((start + g.width) * target + span/2) / span;
+				for (int row = 0; row < g.height; ++row) {
+					const int ty = baseline + g.top + row;
+					if (ty < 0 || ty >= height * k) {
+						continue;
+					}
+					for (int tx = x0; tx < x1; ++tx) {
+						const int u = (2 * (tx - x0) + 1) * g.width / (2 * (x1 - x0));
+						const int shade = g.pixel(row * g.width + u);
+						if (shade) {
+							auto& cell = line.samples[(ty / k) * line.width + tx / k];
+							auto& ink = cell.pixels[(ty % k) * k + tx % k];
+							// Keep a neighbouring stroke above a later shadow.
+							ink = std::max(ink, face.ink[shade]);
+						}
+					}
+				}
+			}
+			// Copies the samples now, suspending HD writes until the original
+			// font painter has finished writing to the logical buffer.
+			painting.emplace(*dst, x, y, &line);
+		}
+	};
+}
 
 //	Want a more restrictive test for space.
 inline bool Is_space(char c) {
@@ -257,7 +398,8 @@ int Font::paint_text(
 		const char*    text,    // What to draw, 0-delimited.
 		int xoff, int yoff,     // Upper-left corner of where to start.
 		unsigned char* trans) {
-	ignore_unused_variable_warning(win);
+	const Speech_line speech(*this, win, text, -1, xoff, yoff, hor_lead, trans != nullptr);
+	const Image_buffer::Text_scope text_scope(hor_lead == -2, !trans && get_text_height() <= 6);
 	int x = xoff;
 	yoff += get_text_baseline();
 	if (font_shapes) {
@@ -273,10 +415,13 @@ int Font::paint_text(
 
 				continue;
 			}
-			if (trans) {
+			if (trans && win && shape->get_detail()) {
+				Image_buffer8::Sampled_opacity_scope menu(*win, x, yoff, shape->get_detail());
+				shape->paint_rle_remapped(x, yoff, trans);
+			} else if (trans) {
 				shape->paint_rle_remapped(x, yoff, trans);
 			} else {
-				shape->paint_rle(x, yoff);
+				paint_letter(this, shape, chr, x, yoff);
 			}
 			x += shape->get_width() + hor_lead;
 		}
@@ -296,7 +441,8 @@ int Font::paint_text(
 		int            textlen,    // Length of text.
 		int xoff, int yoff,        // Upper-left corner of where to start.
 		unsigned char* trans) {
-	ignore_unused_variable_warning(win);
+	const Speech_line speech(*this, win, text, textlen, xoff, yoff, hor_lead, trans != nullptr);
+	const Image_buffer::Text_scope text_scope(hor_lead == -2, !trans && get_text_height() <= 6);
 	int x = xoff;
 	yoff += get_text_baseline();
 	if (font_shapes) {
@@ -315,7 +461,7 @@ int Font::paint_text(
 			if (trans) {
 				shape->paint_rle_remapped(x, yoff, trans);
 			} else {
-				shape->paint_rle(x, yoff);
+				paint_letter(this, shape, chr, x, yoff);
 			}
 			x += shape->get_width() + hor_lead;
 		}
@@ -476,6 +622,7 @@ int Font::paint_text_fixedwidth(
 		int            width,    // Width of each character
 		unsigned char* trans) {
 	ignore_unused_variable_warning(win);
+	const Image_buffer::Text_scope text_scope(hor_lead == -2, !trans && get_text_height() <= 6);
 	int x = xoff;
 	int w;
 	int chr;
@@ -517,6 +664,7 @@ int Font::paint_text_fixedwidth(
 		int            width,      // Width of each character
 		unsigned char* trans) {
 	ignore_unused_variable_warning(win);
+	const Image_buffer::Text_scope text_scope(hor_lead == -2, !trans && get_text_height() <= 6);
 	int w;
 	int x = xoff;
 	yoff += get_text_baseline();

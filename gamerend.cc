@@ -36,6 +36,19 @@
 #include "gameclk.h"
 #include "gamemap.h"
 #include "gamewin.h"
+#include "game.h"
+#include "hd_avatars.h"
+#include "hd_rain.h"
+#include "hd_mist.h"
+#include "hd_lightning.h"
+#include "hd_world_lights.h"
+#include "hd_fire.h"
+#include "hd_wilderness.h"
+#include "hd_water.h"
+#include "hd_ice.h"
+#include "hd_clouds.h"
+#include "hd_interior.h"
+#include "hd_cavern.h"
 #include "ignore_unused_variable_warning.h"
 #include "objiter.h"
 #include "perf.h"
@@ -182,6 +195,259 @@ void Game_render::paint_terrain_only(int start_chunkx, int start_chunky, int sto
 	}
 }
 
+// Sample the same loaded terrain as the map painter, including smooth
+// scrolling and the seam between the last and first tiles of Britannia.
+static void project_weather(Game_window* gwin, int width, int height) {
+	auto* win = gwin->get_win();
+	const int ox = gwin->get_scrolltx() * c_tilesize + gwin->get_scrolltx_lo() + win->get_start_x();
+	const int oy = gwin->get_scrollty() * c_tilesize + gwin->get_scrollty_lo() + win->get_start_y();
+	hd_cavern.begin(width, height, ox, oy);
+	if (gwin->is_in_dungeon()) {
+		hd_water.begin(width, height, ox, oy, 0, false);
+		hd_clouds.reset();
+		hd_rain.reset();
+		hd_mist.reset();
+		hd_lightning.reset();
+		return;
+	}
+	const auto* clock = gwin->get_clock();
+	const auto* effects = gwin->get_effects();
+	const int minutes = clock ? clock->get_hour() * 60 + clock->get_minute() : 720;
+	hd_interior.begin(width, height, ox, oy, minutes, gwin->get_render_skip_lift());
+	const auto wind = effects->cloud_wind();
+	hd_clouds.begin(width, height, ox, oy, wind);
+	if (gwin->get_render_skip_lift() >= 31) {
+		hd_fire.outdoors(wind.dx, wind.dy);
+		hd_wilderness.begin(width, height, ox, oy, wind.dx, wind.dy);
+	}
+	hd_water.begin(width, height, ox, oy, minutes, gwin->get_render_skip_lift() >= 31);
+	hd_lightning.begin(width, height, ox, oy);
+	hd_rain.begin(width, height, ox, oy, effects->rain_drops());
+	hd_mist.begin(width, height, ox, oy, clock ? clock->get_hour() * 60 + clock->get_minute() : 720,
+				  effects->has_fog());
+	if (!hd_rain.active() && !hd_mist.regional()) {
+		return;
+	}
+	constexpr int wrap = c_num_tiles * c_tilesize;
+	const int pad = hd_mist.regional() ? Hd_mist::margin : 0;
+	for (int y = -((oy + wrap) % c_tilesize) - pad; y < height + pad; y += c_tilesize) {
+		const int ty = ((oy + y + wrap) % wrap) / c_tilesize;
+		for (int x = -((ox + wrap) % c_tilesize) - pad; x < width + pad; x += c_tilesize) {
+			const int tx = ((ox + x + wrap) % wrap) / c_tilesize;
+			auto* chunk = gwin->get_map()->get_chunk_unsafe(tx / c_tiles_per_chunk, ty / c_tiles_per_chunk);
+			if (chunk && chunk->get_terrain()) {
+				auto tile = chunk->get_flat(tx % c_tiles_per_chunk, ty % c_tiles_per_chunk);
+				if (!tile.is_invalid()) {
+					// Unmatched SI terrain keeps the native water flag, but
+					// never inherits a BG marsh, paving or meadow classification.
+					const int id = hd_environment.shared(tile.get_shapenum(), tile.get_framenum()) ? tile.get_shapenum() : -1;
+					const bool water = tile.get_info().is_water();
+					if (hd_rain.active()) {
+						hd_rain.rectangle(x, y, c_tilesize, c_tilesize, Hd_rain::terrain(id, water));
+					}
+					if (hd_mist.regional()) {
+						hd_mist.terrain(x, y, id, tile.get_framenum(), water);
+						if (Hd_mist::marsh_tile(id, tile.get_framenum())) hd_wilderness.marsh(x, y);
+					}
+				}
+			}
+		}
+	}
+}
+
+// Resolve nearby lights while the map's own camera, lift cutoff and
+// interpolation offsets are active. Even a partial repaint needs the
+// emitters for the entire viewport, including the surrounding chunks.
+static void project_world_lights(Game_window* gwin) {
+	auto* win = gwin->get_win();
+	auto& view = hd_world_lights;
+	const int width = win->get_full_width(), height = win->get_full_height();
+	view.begin(width, height);
+	hd_fire.clear();
+	hd_wilderness.clear();
+	hd_water.reset();
+	hd_interior.reset();
+	hd_cavern.begin(0, 0, 0, 0);
+	if (!hd_environment.enabled || !gwin->get_render_skip_lift()) {
+		hd_clouds.reset();
+		hd_rain.reset();
+		hd_mist.reset();
+		hd_lightning.reset();
+		return;
+	}
+	project_weather(gwin, width, height);
+	auto* map = gwin->get_map();
+	struct Blocker {
+		int x, y;
+		const Hd_frame* frame;
+	};
+	std::vector<Blocker> blockers;
+	const int cutoff = gwin->get_render_skip_lift();
+	const auto* clock = gwin->get_clock();
+	const int minutes = cutoff < 31 || gwin->is_in_dungeon() || !clock ? -1
+						: clock->get_hour() * 60 + clock->get_minute();
+	view.geometry.begin(width, height, Hd_world_lights::margin, minutes);
+	const int cx0 = gwin->get_scrolltx() / c_tiles_per_chunk;
+	const int cy0 = gwin->get_scrollty() / c_tiles_per_chunk;
+	// The anchor is at the south-east corner and lift moves the art
+	// towards the north-west. Never load a chunk just to light the view.
+	const int extra = Hd_world_lights::margin + 4 * std::min(cutoff, 31) + 64;
+	const int nx = 1 + (width + extra) / c_chunksize;
+	const int ny = 1 + (height + extra) / c_chunksize;
+	for (int dy = -2; dy <= ny; ++dy) {
+		for (int dx = -2; dx <= nx; ++dx) {
+			const int cx = (cx0 + dx + c_num_chunks) % c_num_chunks;
+			const int cy = (cy0 + dy + c_num_chunks) % c_num_chunks;
+			auto* chunk = map->get_chunk_unsafe(cx, cy);
+			if (!chunk) {
+				continue;
+			}
+			Object_iterator objects(chunk->get_objects());
+			while (auto* obj = objects.get_next()) {
+				if (obj->get_flag(Obj_flags::invisible)) {
+					continue;
+				}
+				// A cutaway hides the roof from the camera but the roof
+				// still shelters the room above its true ground footprint.
+				if (obj->get_lift() >= cutoff) {
+					if ((cutoff < 31 || hd_rain.active() || hd_mist.collecting())
+						&& (obj->get_info().occludes() || obj->get_info().is_solid())) {
+						const auto& cover = obj->get_info();
+						const int w = c_tilesize * cover.get_3d_xtiles(obj->get_framenum());
+						const int h = c_tilesize * cover.get_3d_ytiles(obj->get_framenum());
+						auto ground = obj->get_tile();
+						ground.tz = 0;
+						int x, y;
+						gwin->get_shape_location(ground, x, y);
+						constexpr int wrap = c_num_tiles * c_tilesize;
+						if (x > wrap / 2) x -= wrap;
+						if (y > wrap / 2) y -= wrap;
+						x -= win->get_start_x() + w - 1;
+						y -= win->get_start_y() + h - 1;
+						hd_rain.rectangle(x, y, w, h, Hd_rain::shelter);
+						hd_mist.shelter(x, y, w, h);
+						if (obj->get_lift() == cutoff && cover.occludes() && cover.get_3d_height() <= 2) {
+							hd_interior.rectangle(x, y, w, h, 0, 0, true);
+						}
+					}
+					continue;
+				}
+				auto* actor = obj->as_actor();
+				if (actor && actor->get_flag(GAME_BG ? Obj_flags::bg_dont_render : Obj_flags::dont_render) && !cheat.in_map_editor()) {
+					continue;
+				}
+				const auto& info = obj->get_info();
+				const int frame = obj->get_framenum();
+				const int base = 4 * obj->get_lift();
+				const int tall = 4 * info.get_3d_height();
+				const bool solid = actor || info.is_door() || info.occludes() || (info.is_solid() && (tall || base));
+				const int shape_id = obj->get_shapenum();
+				const bool shared = !actor && hd_environment.shared(shape_id, frame);
+				const bool bank = shared && hd_mist.regional() && Hd_mist::source(shape_id);
+				const bool wheel = shared && (shape_id == 941 || shape_id == 934);
+				const bool chimney = shared && (shape_id == 982 || shape_id == 712 || shape_id == 986);
+				const bool luminous = shared && Hd_cavern::source(shape_id, frame, gwin->is_in_dungeon());
+				// Open shutters are not solid. A swung door blocks only its
+				// present footprint, leaving the opening between the jambs.
+				const bool fixture = hd_interior.cutaway() && !actor && base >= (cutoff - 6) * 4
+						&& (info.occludes() || info.is_door() || (shared && (shape_id == 438 || shape_id == 732
+							|| shape_id == 290 || shape_id == 291 || shape_id == 322 || shape_id == 372)));
+				if (!solid && !fixture && !Hd_world_lights::candidate(shape_id) && !bank && !wheel && !luminous && !chimney) {
+					continue;
+				}
+				const bool dungeon = chunk->has_dungeon() && chunk->is_dungeon(obj->get_tx(), obj->get_ty());
+				if (dungeon != bool(gwin->is_in_dungeon())) {
+					continue;
+				}
+				int x, y;
+				gwin->get_shape_location(obj, x, y);
+				constexpr int world = c_num_tiles * c_tilesize;
+				if (x > world / 2) x -= world;
+				if (y > world / 2) y -= world;
+				x -= win->get_start_x();
+				y -= win->get_start_y();
+				if (fixture) {
+					const int w = c_tilesize * info.get_3d_xtiles(frame);
+					const int h = c_tilesize * info.get_3d_ytiles(frame);
+					hd_interior.rectangle(x + base + 1 - w, y + base + 1 - h, w, h, shared ? shape_id : -1, frame);
+				}
+				if (bank) {
+					hd_mist.object(x + base, y + base, shape_id);
+				}
+				if (wheel) {
+					hd_water.mill(x, y);
+				}
+				constexpr int border = Hd_world_lights::margin;
+				if (x < -border - 32 || y < -border - 32 || x > width + border + 96 || y > height + border + 96) {
+					continue;
+				}
+				const auto* shape = obj->get_shape();
+				const auto* art = shape && actor ? shape->get_detail(actor->get_npc_num()) : nullptr;
+				if (GAME_BG && !art && actor && obj->get_shapenum() >= 1024) {
+					art = Hd_avatars::cache.resolve(Shape_manager::get_instance()->get_shapes(), obj->get_shapenum(), frame);
+				}
+				if (!art && shape) {
+					art = shape->get_detail();
+				}
+				if (art && !art->cells.empty() && view.nearby(x, y, *art)) {
+					if (luminous) {
+						hd_cavern.object(x, y, base, shape_id, *art, Hd_magic::world(shape_id, frame), solid ? tall : 0);
+					}
+					if (actor) hd_lightning.avoid_actor(x, y, *art);
+					if (chimney) hd_fire.stack(x, y, base, shape_id, frame, *art);
+					const auto& surface = art->cells.front();
+					if (surface.light_source()) {
+						const auto* light = view.place(x, y, *art, base, frame);
+						if (shared && light) {
+							const auto tile = obj->get_tile();
+							hd_fire.source(*light, shape_id, frame, x, y, base, tile.tx + tile.ty * c_num_tiles);
+						}
+					} else if (solid || surface.material() == Hd_cell::wall || surface.height() == 2) {
+						view.geometry.add(x, y, base, c_tilesize * info.get_3d_xtiles(frame),
+										  c_tilesize * info.get_3d_ytiles(frame), tall, *art, actor != nullptr);
+						if (shared && shape_id == 453) {
+							view.geometry.crown(x, y, base, *art);
+						}
+						if ((surface.material() == Hd_cell::wall || surface.height() == 2)
+							&& (x < art->left || y < art->above || x - art->left + art->width > width
+								|| y - art->above + art->height > height)) {
+							blockers.push_back({x, y, art});
+						}
+					}
+				}
+				if (actor) {
+					int wx, wy, weapon_frame;
+					if (actor->is_dead() || !actor->figure_weapon_pos(wx, wy, weapon_frame)) {
+						continue;
+					}
+					const int id = actor->get_effective_weapon_shape();
+					const auto magic = hd_environment.shared(id, weapon_frame) ? Hd_magic::equipment(id) : Hd_magic::Light{};
+					const bool lamp = actor->get_light_source() > 0 && Hd_world_lights::candidate(id);
+					if (!magic && !lamp) {
+						continue;
+					}
+					const auto* weapon = ShapeID(id, weapon_frame).get_shape();
+					if (weapon && weapon->get_detail()) {
+						if (magic) hd_cavern.object(x + wx, y + wy, base, id, *weapon->get_detail(), magic);
+						if (lamp) {
+							const Hd_shadows::Point center{x + base - 3, y + base - 3, base};
+							const auto* light = view.place(x + wx, y + wy, *weapon->get_detail(), base, weapon_frame, &center);
+							if (light && id == 701 && hd_environment.shared(id, weapon_frame)) {
+								hd_fire.source(*light, id, weapon_frame, x, y, base, actor->get_npc_num());
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if (view.needs_fringe()) {
+		for (const auto& b : blockers) {
+			view.block(b.x, b.y, *b.frame);
+		}
+	}
+}
+
 /*
  *  Paint just the map and its objects (no gumps, effects).
  *  (The caller should set/clear clip area.)
@@ -200,6 +466,9 @@ int Game_render::paint_map(
 
 	const int scrolltx      = gwin->scrolltx;
 	const int scrollty      = gwin->scrollty;
+	const Hd_ice::View ice_view(scrolltx * c_tilesize + gwin->get_scrolltx_lo(),
+								scrollty * c_tilesize + gwin->get_scrollty_lo());
+	project_world_lights(gwin);
 	int       light_sources = 0;    // Count light sources found.
 	// Get chunks to start with, starting
 	//   1 tile left/above.
@@ -526,7 +795,7 @@ void Game_render::paint_chunk_flats(
 	// Paint flat tiles.
 	Image_buffer8* cflats = olist->get_rendered_flats();
 	if (cflats) {
-		gwin->win->copy8(cflats->get_bits(), c_chunksize, c_chunksize, xoff, yoff);
+		gwin->win->get_ib8()->put(cflats, xoff, yoff);
 	}
 }
 

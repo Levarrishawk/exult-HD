@@ -34,6 +34,7 @@
 #include "game.h"
 #include "gameclk.h"
 #include "gamewin.h"
+#include "hd_setup.h"
 #include "items.h"
 #include "listfiles.h"
 #include "miscinf.h"
@@ -438,7 +439,30 @@ void Newfile_gump::paint() {
 	if (!games) {
 		return;    // No list, so skip out.
 	}
-	Modal_gump::paint();
+	const auto* board = Hd_setup::active && get_shape() ? get_shape()->get_detail() : nullptr;
+	if (board && board->width == 354 && board->height == 204 && board->left == 29 && board->above == 2) {
+		// The old green checkmark tab is baked into both edges of the
+		// board. Keep the parchment insets, with the same live fields and
+		// thumbnail positions, and draw the menu's round seal separately.
+		auto* buf = gwin->get_win()->get_ib8();
+		ShapeID seal(EXULT_FLX_CHECKMARK_BACKGROUND_SHP, 0, SF_EXULT_FLX);
+		seal.paint_shape(x - 2, y + 192);
+		Hd_setup::paint(buf, x - 2, y - 2, 324, 204, Hd_setup::Surface::panel);
+		auto inset = [&](int dx, int dy, int w, int h) {
+			auto saved = buf->SaveClip();
+			const auto clip = saved.Rect().intersect(TileRect(x + dx, y + dy, w, h));
+			buf->set_clip(clip.x, clip.y, clip.w, clip.h);
+			buf->paint_detail(x, y, *board);
+		};
+		for (int row = 0; row < fieldcount; ++row) {
+			inset(fieldx, fieldy + row * (fieldh + fieldgap), fieldw, fieldh);
+		}
+		inset(scrollx - 1, scrolly, sliderw + 1, scrollh);
+		inset(221, 1, 98, 142);
+		paint_elems();
+	} else {
+		Modal_gump::paint();
+	}
 
 	// Paint text objects.
 	int i;

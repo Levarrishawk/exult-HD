@@ -28,11 +28,13 @@ Boston, MA  02111-1307, USA.
 #define INCL_IMAGEBUF 1
 
 #include "common_types.h"
+#include "hd.h"
 #include "ignore_unused_variable_warning.h"
 #include "rect.h"
 
 #include <memory>
 #include <optional>
+#include <vector>
 
 class IDataSource;
 
@@ -62,6 +64,27 @@ protected:
 	int            pixel_size;    // # bytes/pixel.
 	unsigned char* bits;          // Allocated image buffer.
 	int            line_width;    // # words/scan-line.
+	std::unique_ptr<Hd_plane> hd;
+	// UI layers retain the original indexed pixels. A separate byte marks
+	// only glyph spans, so a portrait or a button in the same layer stays sharp.
+	std::vector<unsigned char> glyphs;
+	inline static thread_local unsigned char glyph_kind = 0;
+
+	void mark_glyph(const unsigned char* dst, int count, unsigned char kind) {
+		if (!glyphs.empty() && count > 0) {
+			const auto offset = dst - bits + offset_y * line_width + offset_x;
+			if (offset >= 0 && size_t(offset) + count <= glyphs.size()) {
+				std::fill_n(glyphs.data() + offset, count, kind);
+			}
+		}
+	}
+
+	void clear_detail(const unsigned char* dst, int count) {
+		mark_glyph(dst, count, 0);
+		if (hd) {
+			hd->clear(dst, count);
+		}
+	}
 private:
 	int clipx, clipy, clipw, cliph;    // Clip rectangle.
 
@@ -145,6 +168,32 @@ public:
 		delete[] bits;    // In case Image_window didn't.
 	}
 	friend class Image_window;
+
+	// Shape_frame paints into the current render target, which can differ
+	// from the buffer passed to Font. Scope the tag to actual glyph painting.
+	struct Text_scope {
+		const unsigned char saved = glyph_kind;
+		explicit Text_scope(bool outlined, bool small = false) {
+			glyph_kind = outlined ? 2 : small ? 3 : 1;
+		}
+		~Text_scope() {
+			glyph_kind = saved;
+		}
+	};
+
+	void track_text() {
+		glyphs.resize(size_t(line_width) * height);
+	}
+
+	const unsigned char* text_mask() const {
+		return glyphs.empty() ? nullptr : glyphs.data();
+	}
+
+	void enable_detail() {
+		if (!hd) {
+			hd = std::make_unique<Hd_plane>(bits - offset_y * line_width - offset_x, size_t(line_width) * height);
+		}
+	}
 
 	unsigned char* get_bits() {    // Get ->data.
 		return bits;

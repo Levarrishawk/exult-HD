@@ -9,6 +9,30 @@ noinst_LTLIBRARIES = libimagewin.la
 libimagewin_la_SOURCES = \
 	ibuf8.cc \
 	ibuf8.h \
+	hd.h \
+	hd_atmosphere.h \
+	hd_sunlight.h \
+	hd_cavern.h \
+	hd_magic.h \
+	hd_moonlight.h \
+	hd_fire.h \
+	hd_wilderness.h \
+	hd_clouds.h \
+	hd_interior.h \
+	hd_world_lights.h \
+	hd_shadows.h \
+	hd_rain.h \
+	hd_mist.h \
+	hd_lightning.h \
+	hd_lightmap.h \
+	hd_rows.h \
+	hd_water.h \
+	hd_ice.h \
+	hd_map.h \
+	hd_speech.h \
+	hd_text.h \
+	hd_glyphs.h \
+	hd_controls.h \
 	imagebuf.cc \
 	imagebuf.h \
 	iwin8.cc \
@@ -69,6 +93,7 @@ EXTRA_DIST = \
 	tests/run_gpu_tests.sh \
 	shaders/LICENSE.scalers \
 	tests/test_gpu_lifecycle.cc \
+	tests/test_hd.cc \
 	tests/test_gpu_scalers.cc \
 	tests/scaler_reference.h \
 	tests/scaler_reference.cc \

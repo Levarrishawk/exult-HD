@@ -14,6 +14,7 @@ MAIN_OBJS:=actions.o \
 	effects.o \
 	exult.o \
 	exultmenu.o \
+	hd_setup.o \
 	game.o \
 	gameclk.o \
 	gamedat.o \
@@ -565,6 +566,7 @@ ucinternal.o : ucinternal.cc ucinternal.h bgintrinsics.h siintrinsics.h sibetain
 exult.o : exult.cc $(EXULT_FLX) $(EXULT_BG_FLX) $(EXULT_SI_FLX)
 
 exultmenu.o : exultmenu.cc $(EXULT_FLX)
+hd_setup.o : hd_setup.cc hd_setup.h $(EXULT_FLX)
 
 game.o : game.cc $(EXULT_FLX)
 

@@ -31,6 +31,7 @@
 #include "Configuration.h"
 #include "Dynamic_container_gump.h"
 #include "Face_stats.h"
+#include "Gamemenu_gump.h"
 #include "Gump.h"
 #include "Jawbone_gump.h"
 #include "Paperdoll_gump.h"
@@ -43,9 +44,12 @@
 #include "Yesno_gump.h"
 #include "actors.h"
 #include "exult.h"
+#include "exult_flx.h"
 #include "game.h"
 #include "gamewin.h"
 #include "gump_utils.h"
+#include "hd_pack.h"
+#include "hd_setup.h"
 #include "items.h"
 #include "jawbone.h"
 #include "npcnear.h"
@@ -54,6 +58,7 @@
 #include "ucmachine.h"
 
 #include <iostream>
+#include <optional>
 
 #ifdef __GNUC__
 #	pragma GCC diagnostic push
@@ -125,6 +130,49 @@ namespace {
 	}
 }    // namespace
 
+static Shape_frame* resolve_inventory_frame(std::string_view kind, int id, int frame) {
+	ShapeFile archive = SF_GUMPS_VGA;
+	if (kind == "chart") {
+		archive = SF_GAME_FLX;
+	} else if (kind == "paper" || kind == "doll") {
+		archive = SF_PAPERDOL_VGA;
+	} else if (kind == "exui" || kind == "browser" || kind == "badge" || kind == "journal") {
+		archive = SF_EXULT_FLX;
+	} else if (kind == "shortcut") {
+		archive = SF_SHORTCUTBAR_VGA;
+	}
+	auto& file = Shape_manager::get_instance()->get_file(archive);
+	if (id < 0 || id >= file.get_num_shapes() || frame < 0 || frame >= file.get_num_frames(id)) {
+		return nullptr;
+	}
+	return file.get_shape(id, frame);
+}
+
+void Gump_manager::prepare_paperdoll_layer(int shape, int frame) {
+	Hd_pack::gumps.prepare("doll", shape, frame, resolve_inventory_frame, true);
+}
+
+void Gump_manager::prepare_gump_layer(int shape, int frame) {
+	Hd_pack::gumps.prepare("gump", shape, frame, resolve_inventory_frame, true);
+}
+
+void Gump_manager::prepare_chart(int shape, int frame) {
+	Hd_pack::gumps.prepare("chart", shape, frame, resolve_inventory_frame, true);
+}
+
+// Text_gump owns a separate centered layer and can paint straight from
+// usecode. Prepare its paper and ink here, without loading inventory buttons.
+Hd_glyphs::Scope Gump_manager::prepare_reading_layer(Gump* panel, int font) {
+	const int shape = panel->get_shapenum();
+	auto* target = gwin->get_layer_ibuf(panel->get_render_layer());
+	const bool ready = target && panel->get_shapefile() == SF_GUMPS_VGA && Hd_pack::gumps.readable(shape)
+					&& Hd_pack::gumps.prepare("gump", shape, panel->get_framenum(), resolve_inventory_frame, true);
+	if (ready) {
+		target->enable_detail();
+	}
+	return {ready ? sman->get_font(font).get() : nullptr, target, Hd_pack::gumps.reading_font(font), shape == (GAME_SI ? 49 : 55)};
+}
+
 void Gump_manager::render_gump_to_layer(Gump* g, int z) {
 	if (!g) {
 		return;
@@ -194,10 +242,73 @@ void Gump_manager::render_gump_part_to_layer(Gump* g, int z, int part, bool is_h
 	// Clear the buffer to transparent and paint the gump 0-based (shifted by
 	// -b.x,-b.y). Content outside this part's bounds is clipped away by the
 	// buffer, so the two mode-3 groups each land in their own layer.
+	const auto archive = g->get_shapefile();
+	const auto kind = ui_kind_for(g, is_hud);
+	const bool inventory = kind == Image_window::UiLayerGumps
+		&& (archive == SF_GUMPS_VGA || archive == SF_PAPERDOL_VGA)
+		&& Hd_pack::gumps.prepare(archive == SF_PAPERDOL_VGA ? "paper" : "gump", g->get_shapenum(), g->get_framenum(), resolve_inventory_frame);
+	// The notebook lives in exult.flx. Only its page turns come from
+	// the game's spellbook. Keep the original ink if the main panel
+	// cannot stay resident alongside the two page corners.
+	bool journal = false;
+	if (archive == SF_EXULT_FLX && g->get_shapenum() == EXULT_FLX_NOTEBOOK_SHP) {
+		journal = Hd_pack::gumps.prepare("journal", g->get_shapenum(), g->get_framenum(), resolve_inventory_frame);
+		if (journal) {
+			prepare_gump_layer(GAME_SI ? 39 : 44, 0);
+			prepare_gump_layer(GAME_SI ? 40 : 45, 0);
+			journal = g->get_shape()->get_detail() != nullptr;
+		}
+	}
+	bool controls = false;
+	const bool setup = (Hd_setup::active || Hd_setup::in_game) && kind == Image_window::UiLayerModalGumps;
+	const bool saves = setup && archive == SF_EXULT_FLX && g->get_shapenum() == EXULT_FLX_SAVEGUMP_SHP;
+	if (saves) {
+		// Retain the parchment and its dark ink. The theme supplies the
+		// checkmark, scrollbar, slider and action buttons around it.
+		Hd_pack::gumps.prepare("exui", EXULT_FLX_SAV_SELECTED_SHP, 0, resolve_inventory_frame, true);
+		Hd_pack::gumps.prepare("browser", g->get_shapenum(), g->get_framenum(), resolve_inventory_frame, true);
+	}
+	if (!setup && kind == Image_window::UiLayerModalGumps) {
+		// Prepare the small shared controls first. A full-size panel can
+		// evict earlier entries, but the layer owns its painted samples.
+		controls = Hd_pack::gumps.prepare("exui", -1, 0, resolve_inventory_frame, true);
+		if (controls) {
+			Hd_pack::gumps.prepare("button", 2, 0, resolve_inventory_frame);
+			if (archive == SF_GUMPS_VGA) {
+				Hd_pack::gumps.prepare("ctrl", -1, 0, resolve_inventory_frame, true);
+				Hd_pack::gumps.prepare("panel", g->get_shapenum(), g->get_framenum(), resolve_inventory_frame, true);
+			} else if (archive == SF_EXULT_FLX) {
+				Hd_pack::gumps.prepare("browser", g->get_shapenum(), g->get_framenum(), resolve_inventory_frame, true);
+			}
+		}
+	} else if (is_hud) {
+		controls = Hd_pack::gumps.prepare(archive == SF_EXULT_FLX ? "shortcut" : "badge", -1, 0, resolve_inventory_frame, true);
+		if (controls && archive == SF_EXULT_FLX) {
+			// The opaque feed shortcut shares the original hunger symbol.
+			Hd_pack::gumps.prepare("button", GAME_SI ? 23 : 28, 3, resolve_inventory_frame, true);
+		}
+	}
+	if (setup || inventory || controls || journal) {
+		lbuf->enable_detail();
+	}
 	lbuf->clear_clip();
 	lbuf->fill8(255);    // Fully transparent.
 	Image_buffer8* prev = gwin->push_render_target(lbuf);
-	g->paint_shifted(-b.x, -b.y);
+	{
+		const bool spellbook = inventory && archive == SF_GUMPS_VGA && g->get_shapenum() == (GAME_SI ? 38 : 43);
+		const bool modal = controls && !is_hud;
+		Hd_glyphs::Scope letters(inventory || modal || journal || saves ? sman->get_font(spellbook ? 5 : 2).get() : nullptr,
+								  lbuf, Hd_pack::gumps.font(spellbook), journal);
+		if (modal) {
+			letters.button_font = fontManager.get_font("SMALL_BLACK_FONT").get();
+		}
+		if (modal || journal || saves) {
+			letters.caption_font = sman->get_font(4).get();
+			letters.captions = &Hd_pack::gumps.reading_font(4);
+		}
+		Hd_setup::Session::Paint theme(setup);
+		g->paint_shifted(-b.x, -b.y);
+	}
 	gwin->pop_render_target(prev);
 
 	Image_window* iwin = gwin->get_win();
@@ -267,6 +378,9 @@ void Gump_manager::render_gump_part_to_layer(Gump* g, int z, int part, bool is_h
 		}
 	}
 	gwin->layer_set_dest(layer, static_cast<int>(dx), static_cast<int>(dy), static_cast<int>(dw), static_cast<int>(dh));
+	if (setup && Hd_setup::active) {
+		Hd_setup::active->place_crest(static_cast<int>(dy));
+	}
 	gwin->layer_set_visible(layer, true);
 	// The shortcut bar always gets the translucency index table. It only
 	// affects pixels whose palette index is in the translucent/xform range
@@ -331,6 +445,12 @@ void Gump_manager::render_gumps_to_layer(bool modal) {
 			continue;
 		}
 		if (g->uses_render_layer()) {
+			if ((Hd_setup::active || Hd_setup::in_game) && modal && gmp->next && gmp->next->gump->is_modal()) {
+				// Show one panel at a time. The parent keeps its pending
+				// settings and is painted again when the child closes.
+				gwin->layer_set_visible(g->render_layer, false);
+				continue;
+			}
 			render_gump_to_layer(g, gump_layer_z_base + z_tier_offset_for(g) + idx);
 		} else {
 			g->paint();
@@ -996,7 +1116,7 @@ bool Gump_manager::handle_modal_gump_event(Modal_gump* gump, SDL_Event& event) {
 		gwin->get_win()->screen_to_game(event.motion.x, event.motion.y, gwin->get_fastmouse(), gx, gy);
 		map_game_to_gump(gump, gx, gy, rgx, rgy);
 
-		Mouse::mouse()->move(gx, gy);
+		Mouse::mouse()->move(gx, gy, event.motion.x, event.motion.y);
 		Mouse::mouse_update = true;
 		// Dragging with left button?
 		if (event.motion.state & SDL_BUTTON_LMASK) {
@@ -1066,6 +1186,13 @@ bool Gump_manager::do_modal_gump(
 		Mouse::Mouse_shapes shape,    // Mouse shape to use.
 		Paintable*          paint     // Paint this over everything else.
 ) {
+	// Both Escape and the inventory shortcut enter here. Keep one set
+	// of validated controls for the entire stack of option dialogs.
+	std::optional<Hd_setup::Session> menu;
+	if (!gwin->is_in_exult_menu() && !Hd_setup::in_game && dynamic_cast<Gamemenu_gump*>(gump)
+		&& Hd_pack::gumps.reserved_bytes() && !gwin->get_win()->using_classic_art() && Game::get_modtitle().empty()) {
+		menu.emplace(gwin, resolve_inventory_frame);
+	}
 	modal_gump_count++;
 
 	//  Game_window *gwin = Game_window::get_instance();
@@ -1123,11 +1250,15 @@ bool Gump_manager::do_modal_gump(
 		Mouse::mouse()->show();       // Re-display mouse.
 		if (!gwin->show() &&          // Blit to screen if necessary.
 			Mouse::mouse_update) {    // If not, did mouse change?
-			Mouse::mouse()->blit_dirty();
+			Mouse::mouse()->blit_cursor();
 		}
 	} while (!gump->is_done() && !escaped && quitting_time == QUIT_TIME_NO);
 	Mouse::mouse()->hide();
 	remove_gump(gump);
+	if (Hd_setup::active || Hd_setup::in_game) {
+		// The caller may keep its dialog object alive after closing it.
+		gwin->layer_set_visible(gump->render_layer, false);
+	}
 	Mouse::mouse()->set_shape(saveshape);
 	// Leave mouse off.
 	gwin->paint();

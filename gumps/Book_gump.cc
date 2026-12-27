@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #endif
 
 #include "Book_gump.h"
+#include "Gump_manager.h"
 
 #include "game.h"
 #include "gamewin.h"
@@ -55,6 +56,7 @@ void Book_gump::paint() {
 
 	x = ox;
 	y = oy;
+	auto letters = gumpman->prepare_reading_layer(this, font);
 	paint_shape(x, y);
 	// Paint left page.
 	curend = paint_page(TileRect(35, 8, 125, 130), curtop);

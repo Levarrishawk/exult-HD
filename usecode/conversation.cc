@@ -32,6 +32,7 @@
 #include "font_map.h"
 #include "game.h"
 #include "gamewin.h"
+#include "hd_speech.h"
 #include "gump_utils.h"
 #include "miscinf.h"
 #include "mouse.h"
@@ -628,7 +629,10 @@ void Conversation::show_npc_message(const char* msg) {
 			lbuf->fill8(conv_transparent);
 			paint_faces(true);
 		}
-		height = sman->paint_text_box(font, msg, box.x, box.y, box.w, box.h, -1, true, info->large_face, -1);
+		{
+			const Hd_speech::Scope speech(Hd_speech::speaker(info->large_face, info->face_num, GAME_SI));
+			height = sman->paint_text_box(font, msg, box.x, box.y, box.w, box.h, -1, true, info->large_face, -1);
+		}
 		if (lbuf) {
 			lbuf->clear_clip();
 			gwin->pop_render_target(prev);
@@ -813,6 +817,7 @@ void Conversation::show_avatar_choices(int num_choices, char** choices) {
 		}
 	}
 	// Second pass: draw all text on top of backgrounds.
+	const Hd_speech::Scope replies(Hd_speech::Style::ordinary);
 	for (int i = 0; i < num_choices; i++) {
 		char text[256];
 		text[0] = 127;    // A circle.
@@ -926,6 +931,7 @@ void Conversation::paint_faces(bool text) {
 			const TileRect& box = finfo->text_rect;
 			// Use red for Guardian, snake.
 			const int font = finfo->large_face ? 7 : 0;
+			const Hd_speech::Scope speech(Hd_speech::speaker(finfo->large_face, finfo->face_num, GAME_SI));
 			sman->paint_text_box(font, finfo->cur_text.c_str(), box.x, box.y, box.w, box.h, -1, true, finfo->large_face, -1);
 		}
 	}

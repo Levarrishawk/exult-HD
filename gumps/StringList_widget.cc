@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "StringList_widget.h"
 
 #include "gamewin.h"
+#include "hd_setup.h"
 
 StringList_widget::StringList_widget(
 		Gump_Base* par, const std::vector<std::string>& s, int selectionnum, int px, int py, Modal_gump::ProceduralColours colours,
@@ -47,6 +48,9 @@ void StringList_widget::paint() {
 	// draw beveled_box with highlight and shadow swapped
 	ib->draw_beveled_box(
 			sx, sy, width, height, 1, colours.Background, colours.Shadow, colours.Shadow, colours.Highlight, colours.Highlight2);
+	if (Hd_setup::active) {
+		Hd_setup::paint(ib, sx, sy, width, height, Hd_setup::Surface::panel);
+	}
 
 	Image_buffer8::ClipRectSave clipsave(ib);
 
@@ -63,6 +67,11 @@ void StringList_widget::paint() {
 		// draw separator line
 		if (line >= 1) {
 			ib->fill_hline8(colours.border, width - 2, sx + 1, liney);
+		}
+
+		if (Hd_setup::active) {
+			const auto style = getselection() == line ? Hd_setup::Surface::selected : Hd_setup::Surface::field;
+			Hd_setup::paint(ib, sx + 1, liney, width - 2, lineheight, style);
 		}
 
 		// Draw Text

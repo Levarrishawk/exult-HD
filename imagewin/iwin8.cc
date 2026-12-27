@@ -43,6 +43,8 @@ Boston, MA  02111-1307, USA.
 
 #include "common_types.h"
 #include "gamma.h"
+#include "hd_text.h"
+#include "hd_map.h"
 #include "iwin8.h"
 #include "scalefx_gpu_ui.h"
 
@@ -64,6 +66,48 @@ Image_window8::Image_window8(
 		Image_window::FillMode fillmode, unsigned int fillsclr)
 		: Image_window(new Image_buffer8(0, 0, nullptr), w, h, gwidth, gheight, scl, fs, sclr, fillmode, fillsclr) {
 	ib8 = static_cast<Image_buffer8*>(ibuf);
+}
+
+bool Image_window8::zoom_world(float wheel) {
+	if (in_scene_mode() || guardband_paint_active || !draw_surface) {
+		return false;
+	}
+	// World size relative to the configured game area. A 320x200 game can
+	// show between 640x400 and 160x100, independent of desktop resolution.
+	static constexpr int spans[] = {200, 160, 140, 120, 110, 100, 90, 80, 70, 60, 50};
+	constexpr int normal = 5;
+	if (!zoom.width) {
+		zoom = {game_width, game_height, inter_width, inter_height, normal, 0};
+	}
+	int next = normal;
+	if (wheel != 0) {
+		if (wheel * zoom.wheel < 0) {
+			zoom.wheel = 0;
+		}
+		zoom.wheel += std::clamp(wheel, -10.0f, 10.0f);
+		const int steps = static_cast<int>(zoom.wheel);
+		zoom.wheel -= steps;
+		next = std::clamp(zoom.step + steps, 0, int(std::size(spans)) - 1);
+	} else {
+		zoom.wheel = 0;
+	}
+	if (next == zoom.step) {
+		return false;
+	}
+	const auto size = [next](int n) { return (n * spans[next] + 50) / 100; };
+	const int w = size(zoom.width), h = size(zoom.height);
+	const int iw = std::max(w * scale, size(zoom.iw));
+	const int ih = std::max(h * scale, size(zoom.ih));
+	// Limit additional camera workspace on very large automatic game areas.
+	if (next != normal && (w < 160 || h < 100 || (next < normal && (w > 1024 || h > 768)))) {
+		return false;
+	}
+	if (!resize_world(w, h, iw, ih)) {
+		SDL_Log("Could not zoom world: %s", SDL_GetError());
+		return false;
+	}
+	zoom.step = next;
+	return true;
 }
 
 void Image_window8::get_gamma(double& r, double& g, double& b) {
@@ -283,7 +327,11 @@ void Image_window8::refresh_layer(Layer& layer) {
 	if (layer.texture == nullptr || !layer.buf) {
 		return;
 	}
-	if (layer.render_scale > 1 && refresh_layer_scaled(layer, layer.render_scale)) {
+	auto* detail = static_cast<Image_buffer8*>(layer.get_ibuf())->hd.get();
+	const bool hd = layer_uses_detail(layer);
+	const bool sampled = hd && detail && detail->samples_at(layer.buf->get_bits());
+	const bool text = hd && !(sampled && layer.ui_kind == UiLayerDisplayMap) && layer.buf->text_mask();
+	if (!sampled && !text && layer.render_scale > 1 && refresh_layer_scaled(layer, layer.render_scale)) {
 		return;
 	}
 	const int            w            = layer.get_width();
@@ -301,7 +349,8 @@ void Image_window8::refresh_layer(Layer& layer) {
 		return;
 	}
 
-	fill_guardband(pixels, w, h, pixels_pitch, guard_band, 0);
+	const int k = sampled ? Hd_cell::scale : text ? Hd_text::scale : 1;
+	fill_guardband(pixels, w * k, h * k, pixels_pitch, guard_band * k, 0);
 
 	uint32 palette[256];
 	for (int i = 0; i < 256; i++) {
@@ -309,7 +358,25 @@ void Image_window8::refresh_layer(Layer& layer) {
 	}
 
 	const size_t ppitch = pixels_pitch;
-	pixels += ppitch * guard_band + guard_band * sizeof(uint32);
+	pixels += (ppitch * guard_band + guard_band * sizeof(uint32)) * k;
+	const int light = sampled && layer.ui_kind == UiLayerConversations
+							  ? Hd_map::apparition_light(*detail, src, w, h, s->pitch, palette)
+							  : 0;
+	if (text) {
+		Hd_text::render(src, layer.buf->text_mask(), w, h, s->pitch, palette, reinterpret_cast<uint32*>(pixels),
+						pixels_pitch / sizeof(uint32), palette[layer.get_transparent()]);
+	}
+	if (sampled) {
+		// Glyphs and later indexed writes clear the sampled flag. Only
+		// replace the sampled artwork in the already typeset layer.
+		const bool menu = in_scene_mode() && (layer.ui_kind == UiLayerFullScreenScene || layer.ui_kind == UiLayerMousePointer);
+		Hd_map::render(*detail, src, w, h, s->pitch, palette, reinterpret_cast<uint32*>(pixels),
+					   pixels_pitch / sizeof(uint32), text, light, menu);
+	}
+	if (sampled || text) {
+		SDL_UnlockTexture(layer.texture);
+		return;
+	}
 	for (int y = 0; y < h; y++) {
 		const unsigned char* srow = src + y * spitch;
 		uint32*              drow = reinterpret_cast<uint32*>(pixels + y * ppitch);

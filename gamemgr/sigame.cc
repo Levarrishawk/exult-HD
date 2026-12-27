@@ -34,6 +34,7 @@
 #include "font.h"
 #include "gamewin.h"
 #include "gump_utils.h"
+#include "hd_menu.h"
 #include "ignore_unused_variable_warning.h"
 #include "istring.h"
 #include "items.h"
@@ -45,6 +46,9 @@
 #include "span.h"
 #include "touchui.h"
 #include "txtscroll.h"
+#ifdef USE_GAME_MOVIES
+#	include "win32/intro_movie.h"
+#endif
 
 #include <array>
 #include <cctype>
@@ -275,9 +279,14 @@ static int get_frame() {
 }
 
 void SI_Game::play_intro() {
-	Scene_view scene(topx, topy, centerx, centery, ibuf);
-	Audio*     audio = Audio::get_ptr();
+	Audio* audio = Audio::get_ptr();
 	audio->stop_music();
+#ifdef USE_GAME_MOVIES
+	if (play_game_movie(Game_movie::intro, gwin, audio) != Movie_result::unavailable) {
+		return;
+	}
+#endif
+	Scene_view    scene(topx, topy, centerx, centery, ibuf);
 	MyMidiPlayer* midi = audio->get_midi();
 	if (midi) {
 		midi->set_timbre_lib(MyMidiPlayer::TIMBRE_LIB_INTRO);
@@ -877,7 +886,11 @@ Shape_frame* SI_Game::get_menu_shape() {
 
 void SI_Game::top_menu() {
 	Audio::get_ptr()->start_music(28, true, MyMidiPlayer::Force_None, MAINSHP_FLX);
-	sman->paint_shape(topx, topy, get_menu_shape());
+	auto* title = get_menu_shape();
+	if (title && title->get_detail()) {
+		ibuf->enable_detail();
+	}
+	sman->paint_shape(topx, topy, title);
 	pal->load(MAINSHP_FLX, PATCH_MAINSHP, 26);
 	pal->fade_in(60);
 }
@@ -886,7 +899,11 @@ void SI_Game::show_journey_failed() {
 	Scene_view scene(topx, topy, centerx, centery, ibuf, true);
 	pal->fade_out(50);
 	gwin->clear_screen(true);
-	sman->paint_shape(topx, topy, get_menu_shape());
+	auto* title = get_menu_shape();
+	if (title && title->get_detail()) {
+		ibuf->enable_detail();
+	}
+	sman->paint_shape(topx, topy, title);
 	journey_failed_text();
 }
 
@@ -1386,6 +1403,14 @@ bool SI_Game::new_game(Vga_file& shapes) {
 	}
 	Vga_file faces_vga;
 	faces_vga.load(FACES_VGA, PATCH_FACES);
+	Hd_menu::Bindings creation_art;
+	auto* title = shapes.get_shape(2, 0);
+	if (title && title->get_detail() && scene->valid() && !GAME_SIB && Game::get_modtitle().empty()) {
+		std::string dir;
+		config->value("config/video/hd_pack_si", dir, "");
+		creation_art.load(dir, faces_vga, nullptr, font.get(), Hd_pack::Game::serpent_isle);
+		ibuf->enable_detail();
+	}
 
 	const int max_len = 16;
 	char      npc_name[max_len + 1];

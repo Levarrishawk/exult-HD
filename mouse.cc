@@ -44,6 +44,7 @@
 #include "combat_opts.h"
 #include "fnames.h"
 #include "gamewin.h"
+#include "hd_pack.h"
 #include "mouse.h"
 #include "schedule.h" /* To get Schedule::combat */
 #include "ucsched.h"
@@ -99,16 +100,13 @@ Mouse::Mouse(Game_window* gw    // Where to draw.
 			 )
 		: gwin(gw), iwin(gwin->get_win()), box(0, 0, 0, 0), dirty(0, 0, 0, 0), cur_framenum(0), cur(nullptr),
 		  avatar_speed(100 * gwin->get_std_delay() / slow_speed_factor) {
-	float fx, fy;
-	SDL_GetMouseState(&fx, &fy);
-	mousex = int(fx);
-	mousey = int(fy);
-	iwin->screen_to_game(mousex, mousey, gwin->get_fastmouse(), mousex, mousey);
+	iwin->mouse_position(mousex, mousey, gwin->get_fastmouse());
 	if (is_system_path_defined("<PATCH>") && U7exists(PATCH_POINTERS)) {
 		pointers.load(PATCH_POINTERS);
 	} else {
 		pointers.load(POINTERS);
 	}
+	Hd_pack::gumps.load_pointers(pointers);
 	Init();
 	set_shape(get_short_arrow(east));    // +++++For now.
 	MakeCurrent();
@@ -119,11 +117,7 @@ Mouse::Mouse(
 		IDataSource& shapes)
 		: gwin(gw), iwin(gwin->get_win()), box(0, 0, 0, 0), dirty(0, 0, 0, 0), cur_framenum(0), cur(nullptr),
 		  avatar_speed(100 * gwin->get_std_delay() / slow_speed_factor) {
-	float fx, fy;
-	SDL_GetMouseState(&fx, &fy);
-	mousex = int(fx);
-	mousey = int(fy);
-	iwin->screen_to_game(mousex, mousey, gwin->get_fastmouse(), mousex, mousey);
+	iwin->mouse_position(mousex, mousey, gwin->get_fastmouse());
 	pointers.load(&shapes);
 	Init();
 	set_shape0(0);
@@ -173,8 +167,6 @@ void Mouse::Init() {
 	}
 	const int maxw = maxleft + maxright + 1;
 	const int maxh = maxabove + maxbelow + 1;
-	// Create backup buffer.
-	backup = iwin->create_buffer(maxw, maxh);
 	box.w  = maxw;
 	box.h  = maxh;
 	// Geometry for the cursor's overlay layer.
@@ -220,7 +212,13 @@ void Mouse::draw_cursor_to_layer(unsigned char* trans) {
 		return;
 	}
 	lb->fill8(255);    // Clear to transparent.
+	if (cur->get_detail()) {
+		lb->enable_detail();
+	}
 	if (trans) {
+		// Character creation remaps the indexed menu pointer to the
+		// portrait palette. Game pointers still use the normal remap.
+		Image_buffer8::Sampled_opacity_scope menu(*lb, hot_x, hot_y, cur->get_detail());
 		cur->paint_rle_remapped(lb, hot_x, hot_y, trans);
 	} else {
 		cur->paint_rle(lb, hot_x, hot_y);
@@ -246,11 +244,22 @@ void Mouse::position_mouse_layer() {
 	float sx;
 	float sy;
 	get_pointer_scale(sx, sy);
-	// Map the cursor hotspot (game coords) to the display, then place the
-	// layer so its local hotspot lands there.
+	// Preserve sub-tile pointer motion. A resize or zoom can change the
+	// mapping since the last event, so verify the hotspot before reusing it.
 	int cx;
 	int cy;
-	iwin->game_to_screen(mousex, mousey, false, cx, cy);
+	if (pointer_x >= 0 && pointer_y >= 0 && !gwin->get_fastmouse() && iwin->using_world_detail()) {
+		iwin->screen_to_game(pointer_x, pointer_y, false, cx, cy);
+		if (cx == mousex && cy == mousey) {
+			cx = pointer_x;
+			cy = pointer_y;
+		} else {
+			pointer_x = pointer_y = -1;
+			iwin->game_to_screen(mousex, mousey, false, cx, cy);
+		}
+	} else {
+		iwin->game_to_screen(mousex, mousey, false, cx, cy);
+	}
 	const int dx = cx - static_cast<int>(hot_x * sx);
 	const int dy = cy - static_cast<int>(hot_y * sy);
 	gwin->layer_set_dest(mouse_layer, dx, dy, static_cast<int>(layer_w * sx), static_cast<int>(layer_h * sy));
@@ -319,6 +328,12 @@ void Mouse::unapply_fast_offset(int& gx, int& gy) {
 }
 
 void Mouse::move(int& x, int& y) {
+	move(x, y, -1, -1);
+}
+
+void Mouse::move(int& x, int& y, int sx, int sy) {
+	pointer_x = sx;
+	pointer_y = sy;
 	// COUT("Start mouse offset " << fast_offset_x << "," << fast_offset_y);
 	// COUT("Start mouse coord " << x << "," << y);
 
@@ -356,7 +371,7 @@ void Mouse::set_shape0(int framenum) {
 	while (!cur) {    // For newly-created games.
 		cur = pointers.get_frame(--framenum);
 	}
-	// Set backup box to cover mouse.
+	// Set the box to cover the mouse.
 	box.x = mousex - cur->get_xleft();
 	box.y = mousey - cur->get_yabove();
 	dirty = dirty.add(box);    // Update dirty area.
@@ -372,6 +387,7 @@ void Mouse::set_shape0(int framenum) {
 void Mouse::set_location(
 		int x, int y    // Mouse position.
 ) {
+	pointer_x = pointer_y = -1;
 	mousex = x;
 	mousey = y;
 	box.x  = mousex - cur->get_xleft();

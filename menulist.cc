@@ -339,7 +339,7 @@ int MenuList::handle_events(Game_window* gwin) {
 					Mouse::mouse()->hide();
 				}
 				mouse_updated = true;
-				Mouse::mouse()->move(gx, gy);
+				Mouse::mouse()->move(gx, gy, event.motion.x, event.motion.y);
 				set_selection(gx, gy);
 				// mouse->show();
 				// mouse->blit_dirty();

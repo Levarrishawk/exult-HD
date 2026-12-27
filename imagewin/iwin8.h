@@ -42,12 +42,23 @@ class GammaTable;
 class Image_window8 : public Image_window {
 	unsigned char  colors[768];    // Palette.
 	Image_buffer8* ib8;            // Cast to 8-bit buffer.
+	// Session-only camera state. Keep the unzoomed sizes, including any
+	// border, so reversing the wheel never accumulates rounding errors.
+	struct WorldZoom {
+		int width, height, iw, ih, step;
+		float wheel;
+	} zoom{};
 
 	static GammaTable<unsigned char> GammaRed;
 	static GammaTable<unsigned char> GammaGreen;
 	static GammaTable<unsigned char> GammaBlue;
 
 public:
+	bool zoom_world(float wheel);
+	void clear_zoom() {
+		zoom = {};
+	}
+
 	Image_window8(
 			unsigned int w, unsigned int h, unsigned int gw, unsigned int gh, int scl = 1, bool fs = false, int sclr = point,
 			Image_window::FillMode fillmode = CentreAspectCorrect, unsigned int fillsclr = point);

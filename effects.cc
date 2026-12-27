@@ -39,10 +39,18 @@
 #include "gameclk.h"
 #include "gamemap.h"
 #include "gamewin.h"
+#include "hd_rain.h"
+#include "hd_clouds.h"
+#include "hd_mist.h"
+#include "hd_lightning.h"
+#include "hd_cavern.h"
+#include "hd_speech.h"
 #include "ignore_unused_variable_warning.h"
 #include "shapeinf.h"
 #include "ucmachine.h"
 #include "weaponinf.h"
+
+#include <type_traits>
 
 #ifdef __GNUC__
 #	pragma GCC diagnostic push
@@ -65,7 +73,7 @@ using std::strlen;
 using std::vector;
 
 int Cloud::randcnt           = 0;
-int Lightning_effect::active = 0;
+Lightning_effect::Flash Lightning_effect::active = Lightning_effect::Flash::none;
 
 namespace {
 	// Above normal and HUD gumps, below modal gumps.
@@ -183,6 +191,10 @@ void Effects_manager::remove_text_effect(Text_effect* txt) {
  */
 
 void Effects_manager::remove_all_effects(bool repaint) {
+	hd_clouds.reset();
+	hd_rain.reset();
+	hd_mist.reset();
+	hd_lightning.reset();
 	if (effects.empty() && texts.empty()) {
 		return;
 	}
@@ -591,14 +603,28 @@ void Sprites_effect::handle_event(unsigned long curtime, uintptr udata) {
  *  Render.
  */
 
+static void paint_magic_effect(const ShapeID& sprite, int x, int y, int lift, bool projectile = false) {
+	sprite.paint_shape(x, y);
+	auto* win = Game_window::get_instance()->get_win();
+	const int id = sprite.get_shapenum();
+	if (!win->using_world_detail() || !hd_environment.shared(id, sprite.get_framenum(), !projectile)) return;
+	const auto light = projectile ? Hd_magic::projectile(id) : Hd_magic::sprite(id, sprite.get_framenum());
+	if (!light) return;
+	const auto* shape = sprite.get_shape();
+	if (shape && shape->get_detail()) {
+		hd_cavern.object(x - win->get_start_x(), y - win->get_start_y(), lift * c_tilesize / 2, id,
+						  *shape->get_detail(), light);
+	}
+}
+
 void Sprites_effect::paint() {
 	if (sprite.get_framenum() >= frames) {
 		return;
 	}
 	const int lp = pos.tz / 2;    // Account for lift.
-	sprite.paint_shape(
+	paint_magic_effect(sprite,
 			xoff + (pos.tx - lp - gwin->get_scrolltx()) * c_tilesize - gwin->get_scrolltx_lo(),
-			yoff + (pos.ty - lp - gwin->get_scrollty()) * c_tilesize - gwin->get_scrolltx_lo());
+			yoff + (pos.ty - lp - gwin->get_scrollty()) * c_tilesize - gwin->get_scrolltx_lo(), pos.tz);
 }
 
 static inline int get_explosion_shape(int weap, int proj) {
@@ -999,9 +1025,9 @@ void Projectile_effect::paint() {
 		return;
 	}
 	const int liftpix = pos.tz * c_tilesize / 2;
-	sprite.paint_shape(
+	paint_magic_effect(sprite,
 			(pos.tx - gwin->get_scrolltx()) * c_tilesize - liftpix - gwin->get_scrolltx_lo(),
-			(pos.ty - gwin->get_scrollty()) * c_tilesize - liftpix - gwin->get_scrollty_lo());
+			(pos.ty - gwin->get_scrollty()) * c_tilesize - liftpix - gwin->get_scrollty_lo(), pos.tz, true);
 }
 
 /**
@@ -1139,9 +1165,9 @@ void Homing_projectile::handle_event(
 
 void Homing_projectile::paint() {
 	const int liftpix = pos.tz * c_tilesize / 2;
-	sprite.paint_shape(
+	paint_magic_effect(sprite,
 			(pos.tx - gwin->get_scrolltx()) * c_tilesize - liftpix - gwin->get_scrolltx_lo(),
-			(pos.ty - gwin->get_scrollty()) * c_tilesize - liftpix - gwin->get_scrollty_lo());
+			(pos.ty - gwin->get_scrollty()) * c_tilesize - liftpix - gwin->get_scrollty_lo(), pos.tz);
 }
 
 /**
@@ -1338,7 +1364,13 @@ void Text_effect::paint_to_layer() {
 	// Paint the text at the layer's local origin.
 	const char* ptr = msg.c_str();
 	const int   len = strlen(ptr);
-	sman->paint_text(0, ptr, len, 0, 0);
+	{
+		const Hd_speech::Scope speech(Hd_speech::Style::ordinary);
+		if (Hd_speech::book) {
+			lbuf->enable_detail();
+		}
+		sman->paint_text(0, ptr, len, 0, 0);
+	}
 	gwin->pop_render_target(prev);
 	gwin->layer_set_dirty(text_layer);
 
@@ -1563,6 +1595,8 @@ public:
 		weatherType = n;
 	}
 
+	int count() const { return num_drops; }
+
 	// Part of another weather (the sparkles keep its number).
 	bool is_saved_weather() const override {
 		return false;
@@ -1573,7 +1607,16 @@ public:
 			unsigned long curtime,    // Current time of day.
 			uintptr       udata) override {
 		// Gradual start/end.
+		const int previous = num_drops;
 		change_ndrops(curtime);
+		if constexpr (std::is_same_v<Functor, Raindrop>) {
+			// The map can still show the street when the camera is under
+			// a cutaway roof. Refresh the weather snapshot in this case too.
+			if (hd_environment.enabled && (previous != num_drops || gwin->is_main_actor_inside()) && !gwin->is_in_dungeon()
+				&& !gumpman->showing_gumps(true)) {
+				gwin->add_dirty(TileRect(0, 0, 1, 1));
+			}
+		}
 
 		// we want to display the magic sparkle effect indoors however
 		if ((!gwin->is_main_actor_inside() && !gumpman->showing_gumps(true)) || weatherType == 3) {
@@ -1609,6 +1652,11 @@ public:
 		Image_window8* win      = gwin->get_win();
 		const int      w        = win->get_game_width();
 		const int      h        = win->get_game_height();
+		// Fog uses unnumbered sparkles. Magical sparkles (weather 3)
+		// remain visible in both modes even if a fog event overlaps them.
+		const bool replace = (std::is_same_v<Functor, Raindrop> && hd_rain.raining())
+							 || (std::is_same_v<Functor, Sparkle> && weatherType == -1 && hd_mist.foggy());
+		Image_buffer8::Indexed_weather_scope indexed(*win->get_ib8(), hd_environment.enabled && replace);
 		for (int i = 0; i < num_drops; i++) {
 			do_drop.paint(drops[i], scrolltx, scrollty, w, h);
 		}
@@ -1616,13 +1664,72 @@ public:
 	}
 };
 
-/**
- *  End of lightning.
- */
+int Effects_manager::rain_drops() const {
+	int count = 0;
+	for (const auto& effect : effects) {
+		if (effect->is_weather()) {
+			if (const auto* rain = dynamic_cast<const Rain_effect<Raindrop>*>(effect.get())) {
+				count = std::max(count, rain->count());
+			}
+		}
+	}
+	return count;
+}
+
+Hd_cloud_wind Effects_manager::cloud_wind() const {
+	Hd_cloud_wind wind;
+	for (const auto& effect : effects) {
+		if (!effect->is_weather()) continue;
+		const auto* bank = dynamic_cast<const Clouds_effect*>(effect.get());
+		if (!bank || bank->clouds.empty()) continue;
+		const auto& lead = *bank->clouds.front();
+		if (lead.count < 0) continue;    // The delayed event hasn't run yet.
+		// A storm includes an unnumbered cloud effect. Keep it even
+		// when another weather controller (e.g. fog) is newer.
+		if (!wind.count || (bank->overcast && !wind.overcast)) {
+			wind = {lead.deltax, lead.deltay, bank->num_clouds, bank->overcast};
+		}
+	}
+	return wind;
+}
+
+bool Effects_manager::has_fog() const {
+	// The clock suppresses the fog palette at night. Check all running
+	// events, even if a storm was added after the fog.
+	for (const auto& effect : effects) {
+		if (effect->is_weather()) {
+			const auto* fog = dynamic_cast<const Fog_effect*>(effect.get());
+			if (fog && fog->started()) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+// Use Exult's own thunder sample, mixer settings and time queue. This
+// unnumbered part of a storm is cancelled with weather and never saved.
+class Thunder_effect final : public Weather_effect {
+	Hd_lightning::Thunder sound;
+
+public:
+	explicit Thunder_effect(Hd_lightning::Thunder echo) : Weather_effect(0, echo.delay, -1), sound(echo) {}
+
+	void handle_event(unsigned long, uintptr) override {
+		if (!gwin->is_in_dungeon()) {
+			const int volume = AUDIO_MAX_VOLUME * sound.percent / 100;
+			Audio::get_ptr()->play_sound_effect(Audio::game_sfx(62), volume, sound.balance);
+		}
+		eman->remove_effect(this);
+	}
+};
 
 Lightning_effect::~Lightning_effect() {
-	if (flashing) {    // Be sure palette is restored.
-		Game_window::get_instance()->get_clock()->set_palette();
+	if (flashing) {
+		if (active == Flash::palette) {
+			Game_window::get_instance()->get_clock()->set_palette();
+		}
+		active = Flash::none;
 	}
 }
 
@@ -1635,10 +1742,12 @@ void Lightning_effect::handle_event(
 		uintptr       udata) {
 	const int r     = rand();    // Get a random #.
 	int       delay = 100;       // Delay for next time.
-	if (flashing) {              // Just turned white?  Restore.
-		gclock->set_palette();
+	if (flashing) {
+		if (active == Flash::palette) {
+			gclock->set_palette();
+		}
 		flashing = false;
-		active   = false;
+		active   = Flash::none;
 		if (curtime >= stop_time) {
 			// Time to stop.
 			eman->remove_effect(this);
@@ -1649,12 +1758,20 @@ void Lightning_effect::handle_event(
 		} else {    // Otherwise, wait several secs.
 			delay = (4000 + r % 3000);
 		}
-	} else if ((fromusecode || !gwin->is_in_dungeon()) && !active) {    // Time to flash.
-		// Play thunder.
-		Audio::get_ptr()->play_sound_effect(Audio::game_sfx(62));
-		active   = true;
+	} else if ((fromusecode || !gwin->is_in_dungeon()) && active == Flash::none) {
 		flashing = true;
-		gwin->get_pal()->set(PALETTE_LIGHTNING);
+		if (hd_environment.enabled && !fromusecode && gwin->get_win()->using_world_detail() && hd_world_lights.geometry.active()) {
+			active = Flash::world;
+			const auto echo = hd_lightning.strike(SDL_GetTicks(), r, hd_world_lights.geometry, hd_mist);
+			if (echo.delay) {
+				eman->add_effect(std::make_unique<Thunder_effect>(echo));
+			}
+			gwin->set_painted();
+		} else {
+			active = Flash::palette;
+			Audio::get_ptr()->play_sound_effect(Audio::game_sfx(62));
+			gwin->get_pal()->set(PALETTE_LIGHTNING);
+		}
 		delay = (1 + r % 2) * 25;
 	}
 	gwin->get_tqueue()->add(curtime + delay, this, udata);
@@ -1782,6 +1899,9 @@ Fog_effect::Fog_effect(
 
 void Fog_effect::handle_event(unsigned long curtime, uintptr udata) {
 	ignore_unused_variable_warning(curtime);
+	if (hd_environment.enabled) {
+		gwin->set_all_dirty();
+	}
 	if (start) {
 		start = false;
 		// Nothing more to do but end.
@@ -1864,6 +1984,10 @@ inline void Cloud::next(
 	const long   scrollx = gwin->get_scrolltx() * c_tilesize;
 	const long   scrolly = gwin->get_scrollty() * c_tilesize;
 	Shape_frame* shape   = cloud.get_shape();
+	if (count < 0 && hd_environment.enabled && gwin->get_win()->using_world_detail()) {
+		// A new bank can start completely outside the clip rectangle.
+		gwin->set_all_dirty();
+	}
 	gwin->add_dirty(gwin->clip_to_win(gwin->get_shape_rect(shape, wx - scrollx, wy - scrolly).enlarge(c_tilesize / 2)));
 	if (count <= 0) {    // Time to restart?
 		// Set start time randomly.
@@ -1911,7 +2035,9 @@ Clouds_effect::Clouds_effect(
 	Game_clock* gclock = Game_window::get_instance()->get_clock();
 	if (overcast) {
 		gclock->set_overcast(true);
-	} else {
+	} else if (!hd_environment.enabled || (!gwin->get_win()->using_world_detail() && !gwin->get_win()->using_classic_art())) {
+		// Scattered clouds in the shared renderer own no overcast
+		// reference. Releasing one could clear an overlapping storm.
 		gclock->set_overcast(false);
 	}
 
@@ -1966,6 +2092,7 @@ void Clouds_effect::handle_event(
 
 void Clouds_effect::paint() {
 	if (!gwin->is_main_actor_inside() && !gumpman->showing_gumps(true)) {
+		Image_buffer8::Indexed_weather_scope indexed(*gwin->get_win()->get_ib8(), hd_environment.enabled);
 		for (auto& cloud : clouds) {
 			cloud->paint();
 		}

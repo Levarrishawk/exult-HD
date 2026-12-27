@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <winresrc.h>
+#include <winuser.h>
+101 ICON "win32/ultima-vii-hd.ico"
+1 24 "tools/hd/setup.manifest"
+100 DIALOGEX 0,0,392,267
+STYLE DS_SETFONT | DS_CENTER | WS_CAPTION | WS_SYSMENU | WS_POPUP | WS_MINIMIZEBOX
+CAPTION "Ultima VII HD Remaster     |     Alpha 1 Setup"
+FONT 9,"Segoe UI"
+BEGIN
+    ICON 101,-1,14,11,25,25
+    LTEXT "Ultima VII HD Remaster",120,47,9,332,17
+    LTEXT "ALPHA 1     /     WINDOWS  x64",121,48,28,326,11
+    LTEXT "Choose the two original game folders. Each must contain a STATIC folder. Setup leaves your original installations and saves untouched.",-1,14,47,364,24
+    LTEXT "The Black Gate  +  Forge of Virtue",-1,14,74,360,11
+    EDITTEXT 201,14,86,305,15,ES_AUTOHSCROLL
+    PUSHBUTTON "Browse...",211,324,85,54,17
+    LTEXT "Serpent Isle  +  The Silver Seed",-1,14,107,360,11
+    EDITTEXT 202,14,119,305,15,ES_AUTOHSCROLL
+    PUSHBUTTON "Browse...",212,324,118,54,17
+    LTEXT "Install in a new folder    (8 GB free space required)",-1,14,140,360,11
+    EDITTEXT 203,14,152,305,15,ES_AUTOHSCROLL
+    PUSHBUTTON "Browse...",213,324,151,54,17
+    AUTOCHECKBOX "Create a desktop shortcut",214,14,174,260,14
+    LTEXT "Ready to install",221,14,194,362,13
+    CONTROL "",220,"msctls_progress32",WS_VISIBLE,14,208,364,9
+    DEFPUSHBUTTON "Install",IDOK,252,233,60,20
+    PUSHBUTTON "Cancel",IDCANCEL,318,233,60,20
+END
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 1,0,0,0
+ PRODUCTVERSION 1,0,0,0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904b0"
+  BEGIN
+   VALUE "FileDescription", "Ultima VII HD Remaster - Alpha 1 Setup"
+   VALUE "ProductName", "Ultima VII HD Remaster"
+   VALUE "OriginalFilename", "Ultima-VII-HD-Remaster-Alpha-1-Setup.exe"
+   VALUE "FileVersion", "Alpha 1"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409, 1200
+ END
+END

@@ -839,7 +839,7 @@ SDL_Keycode CheatScreen::GetKey(const std::vector<Hotspot*>& hotspots, SDL_Keyco
 					}
 					gwin->get_win()->screen_to_game(event.motion.x, event.motion.y, gwin->get_fastmouse(), gx, gy);
 
-					Mouse::mouse()->move(gx, gy);
+					Mouse::mouse()->move(gx, gy, event.motion.x, event.motion.y);
 					// Track the pointer in cheat-screen (scene) coordinates for
 					// hotspot hover/hit-testing.
 					screen_to_cheat(event.motion.x, event.motion.y, cheat_mousex, cheat_mousey);

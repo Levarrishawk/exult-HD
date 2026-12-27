@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "Jawbone_gump.h"
 
+#include "Gump_manager.h"
 #include "contain.h"
 #include "game.h"
 #include "gamewin.h"
@@ -76,6 +77,7 @@ void Jawbone_gump::paint_tooth(int index) {
 	const int objx = toothx[index];
 	const int objy = toothy[index];
 
+	gumpman->prepare_gump_layer(shape.get_shapenum(), index);
 	shape.paint_shape(x + objx, y + objy);
 }
 

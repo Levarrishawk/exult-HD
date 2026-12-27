@@ -74,6 +74,15 @@ EXULTSOURCES =	\
 	gamerend.h	\
 	gamewin.cc	\
 	gamewin.h	\
+	hd_pack.h	\
+	hd_loading.h	\
+	hd_avatars.h	\
+	hd_menu.h	\
+	hd_exult_menu.h	\
+	hd_exult_rolls.h	\
+	hd_setup.cc	\
+	hd_setup.h	\
+	hd_rolls.h	\
 	headers/gamma.h	\
 	hash_utils.h	\
 	headers/ignore_unused_variable_warning.h	\
@@ -192,6 +201,8 @@ EXTRA_DIST = 	\
 	win32/exultstudio.ico \
 	win32/exultstudioico.rc \
 	win32/exconfig.cc \
+	win32/intro_movie.cc \
+	win32/intro_movie.h \
 	win32/exconfig.def \
 	win32/exconfig.h \
 	win32/exconfig.rc \

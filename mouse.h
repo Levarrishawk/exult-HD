@@ -36,8 +36,9 @@ protected:
 	Shape_file                    pointers;          // Pointers from 'pointers.shp'.
 	Game_window*                  gwin;              // Where to draw.
 	Image_window8*                iwin;              // From gwin.
-	std::unique_ptr<Image_buffer> backup;            // Stores image below mouse shape.
-	TileRect                      box;               // Area backed up.
+	int                           pointer_x = -1;    // Renderer position before game-grid rounding.
+	int                           pointer_y = -1;
+	TileRect                      box;               // Cursor bounds in game coordinates.
 	TileRect                      dirty;             // Dirty area from mouse move.
 	int                           mousex, mousey;    // Last place where mouse was.
 	int                           cur_framenum;      // Frame # of current shape.
@@ -160,6 +161,10 @@ public:
 		return static_cast<Mouse_shapes>(cur_framenum);
 	}
 
+	Shape_frame* current_frame() const {
+		return cur;
+	}
+
 	// Apply the fastmouse offset to a position
 	// This is used by Image_window::screen_to_game
 	void apply_fast_offset(int& gx, int& gy);
@@ -175,6 +180,14 @@ public:
 	// You Must call Image_window::screen_to_game() first to translate screen
 	// coords to the game coords expected by this function
 	void move(int& gx, int& gy);
+	void move(int& gx, int& gy, int sx, int sy);
+
+	// Only after Game_window::show() reports that the world is unchanged.
+	void blit_cursor() {
+		if (!iwin->present_cursor()) {
+			blit_dirty();
+		}
+	}
 
 	void blit_dirty() {    // Blit dirty area.
 		iwin->show(dirty.x - 1, dirty.y - 1, dirty.w + 2, dirty.h + 2);

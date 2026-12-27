@@ -168,7 +168,8 @@ public:
 	}
 
 	// Paint shape in window.
-	void paint_shape(int xoff, int yoff, Shape_frame* shape, bool translucent = false, unsigned char* trans = nullptr) {
+	void paint_shape(int xoff, int yoff, Shape_frame* shape, bool translucent = false, unsigned char* trans = nullptr,
+					 int npc = -1) {
 		if (!shape || !shape->get_data()) {
 			CERR("nullptr SHAPE!!!");
 		} else if (!shape->is_rle()) {
@@ -178,7 +179,7 @@ public:
 		} else if (!translucent) {
 			shape->paint_rle(xoff, yoff);
 		} else {
-			shape->paint_rle_translucent(xoff, yoff, xforms.data(), xforms.size());
+			shape->paint_rle_translucent(xoff, yoff, xforms.data(), xforms.size(), npc);
 		}
 	}
 
@@ -345,14 +346,14 @@ public:
 		shapefile = shfile;
 	}
 
-	void paint_shape(int xoff, int yoff, std::optional<bool> force_trans = std::nullopt) const {
+	void paint_shape(int xoff, int yoff, std::optional<bool> force_trans = std::nullopt, int npc = -1) const {
 		auto           cache      = cache_shape();
 		unsigned char* transtable = nullptr;
 		unsigned char  table[256];
 		if (palette_transform != 0) {
 			transtable = Get_palette_transform_table(table);
 		}
-		sman->paint_shape(xoff, yoff, cache.shape, force_trans ? *force_trans : cache.has_trans, transtable);
+		sman->paint_shape(xoff, yoff, cache.shape, force_trans ? *force_trans : cache.has_trans, transtable, npc);
 	}
 
 	void paint_invisible(int xoff, int yoff) const {

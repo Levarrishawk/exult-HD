@@ -43,6 +43,7 @@ class Shape_frame;
 class Actor;
 class Special_effect;
 class Text_effect;
+struct Hd_cloud_wind;
 
 using Game_object_weak = std::weak_ptr<Game_object>;
 
@@ -96,6 +97,9 @@ public:
 	bool has_restored_weather(int num, const Tile_coord& eggloc) const;
 	void end_weather_restore();
 	int  get_weather();                  // Get # of last weather added.
+	int  rain_drops() const;             // Actual rain after the storm delay and intensity ramp.
+	Hd_cloud_wind cloud_wind() const;
+	bool has_fog() const;
 	bool has_active_sprites() const;     // Any sprite anims playing?
 	void set_sprites_always(bool tf);    // Set/clear 'always' on sprites.
 	void paint();                        // Draw all sprites/proj./weather.
@@ -347,6 +351,7 @@ class Fog_effect : public Weather_effect {
 public:
 	Fog_effect(int duration, int delay = 0, Game_object* egg = nullptr);
 	~Fog_effect() override;
+	bool started() const { return !start; }
 	// Execute when due.
 	void handle_event(unsigned long curtime, uintptr udata) override;
 };
@@ -355,8 +360,9 @@ public:
  *  Lightning.
  */
 class Lightning_effect : public Weather_effect {
-	static int active;      // Just want one at a time.
-	bool       flashing;    // Lightning palette is set.
+	enum class Flash { none, palette, world };
+	static Flash active;    // Only one effect may own a flash.
+	bool       flashing;
 	bool       fromusecode;
 	friend class Storm_effect;
 
@@ -414,6 +420,7 @@ public:
  *  A single cloud (sprite shape 2):
  */
 class Cloud {
+	friend class Effects_manager;
 	ShapeID    cloud;
 	long       wx, wy;            // Position within world.
 	short      deltax, deltay;    // How to move.
@@ -434,6 +441,7 @@ public:
  *  Clouds.
  */
 class Clouds_effect : public Weather_effect {
+	friend class Effects_manager;
 	int                                 num_clouds;
 	std::vector<std::unique_ptr<Cloud>> clouds;
 	bool                                overcast;

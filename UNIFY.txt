@@ -1,0 +1,142 @@
+Ultima VII HD - Unified Build and Engine Integration
+
+Project
+
+Work in the existing exult-HD repository. Build a single portable 64-bit
+Exult distribution for The Black Gate with Forge of Virtue and Serpent Isle
+with The Silver Seed. Use one engine, a common game selection menu and
+independent game-specific artwork, cinematics, settings and saved games.
+Implement and validate the build. Continue beyond the planning stage.
+
+1. Coordinate with the two active Codex tasks
+
+Black Gate Remaster
+Local thread 01a26f61-52c3-7670-827f-1c6a6dd4f34d
+
+Serpent Isle Remaster
+Local thread 01a2b020-3faf-7a00-8ffc-2bd8718dd54f
+
+I authorize you to read and send project coordination messages to both
+of these Codex tasks throughout this integration. Use the Codex thread
+tools to verify their titles and workspace and read their recent history.
+
+Before changing shared files, introduce yourself to both tasks. Ask what
+they are working on, which files and build outputs they are editing, what
+dependencies they need, which builds they have verified and which issues
+are outstanding. Agree on who will edit each shared file. Continue with
+independent work while awaiting replies. Keep both tasks active.
+
+The integration task owns the unified engine, renderer, launcher, common
+configuration, packaging, performance and cross-game tests. The two
+remaster tasks retain their respective artwork, environments, equipment,
+characters, cinematics and game-specific visual refinements. Coordinate
+the handoff of shared code already being edited by either task.
+
+Check in before changing shared interfaces, generators, pack formats,
+rendering behavior or deployment paths. At each milestone, tell both
+tasks what changed, how to update their work and what passed or failed.
+If thread communication is unavailable, record the pending coordination
+in docs/ultima-vii-hd-integration.md and continue with independent work.
+Do not treat silence as agreement to overwrite another task's changes.
+
+2. Audit and preserve the existing work
+
+Read the repository instructions and inspect the following locations.
+
+  .hd-work/Trinsic/
+  .hd-work/Serpent-Isle/
+  tools/hd/stage.ps1
+  tools/hd/build-si.mjs
+  tools/hd/
+  docs/trinsic-hd-pilot.md
+  docs/serpent-isle-hd.md
+
+Check the actual executable versions, configurations, dependencies,
+pack manifests, movie installation paths, build tools, validation suites
+and uncommitted or untracked work. Establish a verified baseline for
+each game. Check which engine improvements each executable contains.
+
+Keep both standalone installations operational. Preserve all source
+assets, generators, local changes, original game data, configurations
+and saved games. Never reset the repository, discard another task's
+work or overwrite or migrate existing saves without my explicit approval.
+Use isolated test profiles and saves. Keep generated art, local game
+data and test captures in the appropriate ignored directories.
+
+3. Stage an independent distribution
+
+Create .hd-work/Ultima-VII-HD/ with a layout along these lines. Adapt
+it to Exult's actual directory and resource requirements as necessary.
+
+  Exult.exe
+  Ultima-VII-HD.cmd
+  Play-Black-Gate.cmd
+  Play-Serpent-Isle.cmd
+  exult.cfg
+  data/
+  packs/black-gate/
+  packs/serpent-isle/
+  cinematics/black-gate/
+  cinematics/serpent-isle/
+  saves/black-gate/
+  saves/serpent-isle/
+  gamedat/black-gate/
+  gamedat/serpent-isle/
+
+Provide one game selection menu and direct launchers for each game.
+Use the existing GOG installations and verify the correct expansion
+and game identity for each launch. Retain the existing 4x rendering
+configuration, Classic mode, HD comparison toggle and cinematics.
+Use hd_pack and hd_pack_si for the two independent packs. Configure
+hd_pack_limit_mib to 8192 for the 64-bit build. Load only the selected
+game's art and release its resources when switching games. Keep settings
+common where appropriate and allow game-specific overrides.
+
+4. Integrate shared rendering technology
+
+Audit features gated by GAME_BG, GAME_SI and related checks. Review
+lighting, day and night transitions, interiors, caverns, shadows, clouds,
+rain, thunderstorms, fog, mist, reflective water, fire, smoke, embers,
+fireflies, pollen, falling leaves, spell effects, palette cycling,
+terrain variation, equipment, interface rendering and cinematic playback.
+
+Share applicable systems across both games. Review shape IDs, materials,
+light sources, terrain, weather and environmental rules before enabling
+each feature. Preserve the distinct appearance of Britannia and Serpent
+Isle, including the frozen wilderness, swamps and magical environments.
+Keep original gameplay, collision, map geometry, NPC schedules, usecode,
+quest triggers and animation timing intact.
+
+5. Unify the build and artwork workflow
+
+Keep per-game definitions and source fingerprint verification. Preserve
+the verified Black Gate artwork reuse path in the Serpent Isle builder.
+Handle and document build dependencies explicitly. Allow each remaster
+task to update its pack without changing the other game's installed art.
+
+Provide repeatable commands to build the shared engine, generate each
+pack, stage both games, refresh just the executable or one pack, install
+cinematics, validate the distribution and roll back a failed update.
+Preserve existing settings and saves on every subsequent installation.
+
+6. Validate and report
+
+Run the existing checks for each game and add integration tests. Compare
+representative scenes against the standalone baselines. Verify pack
+identities, loaded and skipped frames, memory use, load times, launchers,
+game selection, switching, new games, save isolation and reloading.
+Check terrain, characters, equipment, combat, spells, dialogue, inventory,
+spellbooks, indoor and outdoor transitions, weather, lighting, cinematics
+and the Classic toggle. Include both expansions. Investigate unexpected
+visual differences and any loss of previously supported HD frames.
+
+Keep docs/ultima-vii-hd-integration.md current with ownership, decisions,
+dependencies, commands, test results and outstanding issues. Distinguish
+staged captures from actual gameplay checks. Report any untested areas.
+
+Work in phases. Start with task coordination and baseline assessment.
+Get the shared executable, launcher and both packs working in isolation.
+Then integrate shared features, automate updates and run regression and
+performance checks. Finish with the launch paths, reproducible commands,
+verification results and any remaining limitations. Send both remaster
+tasks the final integration status and their update instructions.

@@ -280,6 +280,10 @@ void Portrait_button::update_widget() {
  */
 
 void Portrait_button::paint() {
+	// The HUD can open before any inventory, and the shared artwork cache
+	// can evict a head between repaints. Resolve the current paperdoll
+	// frame here, just as Paperdoll_gump::paint_head does.
+	gumpman->prepare_paperdoll_layer(get_shapenum(), get_framenum());
 	Face_button::paint();
 
 	Shape_frame* s = get_shape();

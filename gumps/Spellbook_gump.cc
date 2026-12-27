@@ -441,6 +441,9 @@ Gump_button* Spellbook_gump::on_button(
  */
 
 void Spellbook_gump::paint_button(Gump_button* btn) {
+	if (get_shape()->get_detail()) {
+		gumpman->prepare_gump_layer(btn->get_shapenum(), btn->get_framenum());
+	}
 	btn->paint();
 }
 
@@ -509,6 +512,9 @@ void Spellbook_gump::paint() {
 		const int    TPXOFF = 5;
 		const int    TPYOFF = 3;
 		ShapeID      shape(TURNINGPAGE, turning_frame, SF_GUMPS_VGA);
+		if (get_shape()->get_detail()) {
+			gumpman->prepare_gump_layer(TURNINGPAGE, turning_frame);
+		}
 		Shape_frame* fr      = shape.get_shape();
 		const int    spritex = x + object_area.x + fr->get_xleft() + TPXOFF;
 		const int    spritey = y + fr->get_yabove() + TPYOFF;

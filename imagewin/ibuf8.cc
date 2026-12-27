@@ -24,6 +24,7 @@
 #endif
 
 #include "ibuf8.h"
+#include "hd_ice.h"
 
 #include "common_types.h"
 #include "endianio.h"
@@ -61,6 +62,13 @@ void Image_buffer8::copy(
 	unsigned char* from = bits + yfrom * line_width + srcx;
 	// Go through lines.
 	while (srch--) {
+		if (hd) {
+			hd->move(to, from, srcw);
+		}
+		if (!glyphs.empty()) {
+			auto* origin = glyphs.data() + offset_y * line_width + offset_x;
+			std::memmove(origin + (to - bits), origin + (from - bits), srcw);
+		}
 		std::memmove(to, from, srcw);
 		to += ynext;
 		from += ynext;
@@ -89,7 +97,15 @@ void Image_buffer8::get(
 	// Figure # pixels to next line.
 	const int to_next   = dest->line_width - srcw;
 	const int from_next = line_width - srcw;
+	if (hd) {
+		dest->enable_detail();
+	}
 	while (srch--) {    // Do each line.
+		if (hd) {
+			dest->hd->copy_from(to, *hd, from, srcw);
+		} else {
+			dest->clear_detail(to, srcw);
+		}
 		for (int cnt = srcw; cnt; cnt--) {
 			Write1(to, Read1(from));
 		}
@@ -106,7 +122,37 @@ void Image_buffer8::put(
 		Image_buffer* src,      // Copy from here.
 		int destx, int desty    // Copy to here.
 ) {
+	if (hd && src->hd) {
+		int sx = 0, sy = 0, w = src->width, h = src->height;
+		if (clip(sx, sy, w, h, destx, desty)) {
+			const auto* from = src->bits + sy * src->line_width + sx;
+			auto* to = bits + desty * line_width + destx;
+			while (h--) {
+				std::memcpy(to, from, w);
+				hd->copy_from(to, *src->hd, from, w);
+				to += line_width;
+				from += src->line_width;
+			}
+		}
+		return;
+	}
 	Image_buffer8::copy8(src->bits, src->get_width(), src->get_height(), destx, desty);
+}
+
+void Image_buffer8::paint_flat_detail(const Hd_frame& frame, int x, int y, int tilex, int tiley) {
+	int sx = 0, sy = 0, w = frame.width, h = frame.height;
+	if (!hd || !clip(sx, sy, w, h, x, y)) {
+		return;
+	}
+	// Select by terrain position, independent of camera, clipping and cache
+	// eviction. Sheet sizes divide the 16-tile chunk so borders wrap cleanly.
+	sx += (tilex % frame.tiles) * frame.width;
+	sy += (tiley % frame.tiles) * frame.height;
+	const int stride = frame.width * frame.tiles;
+	for (int i = 0; i < h; ++i) {
+		auto* to = bits + (y + i) * line_width + x;
+		std::copy_n(frame.cells.data() + (sy + i) * stride + sx, w, hd->at(to));
+	}
 }
 
 /*
@@ -115,6 +161,7 @@ void Image_buffer8::put(
 void Image_buffer8::fill_static(int black, int gray, int white) {
 	for (int y = 0; y < height; ++y) {
 		unsigned char* p = bits + (y - offset_y) * line_width - offset_x;
+		clear_detail(p, width);
 		for (int x = 0; x < width; ++x) {
 			switch (std::rand() % 5) {
 			case 0:
@@ -140,6 +187,7 @@ void Image_buffer8::fill_static(int black, int gray, int white) {
 void Image_buffer8::fill8(unsigned char pix) {
 	unsigned char* pixels = bits - offset_y * line_width - offset_x;
 	const int      cnt    = line_width * height;
+	clear_detail(pixels, cnt);
 	for (int i = 0; i < cnt; i++) {
 		Write1(pixels, pix);
 	}
@@ -159,6 +207,7 @@ void Image_buffer8::fill8(unsigned char pix, int srcw, int srch, int destx, int 
 	unsigned char* pixels  = bits + desty * line_width + destx;
 	const int      to_next = line_width - srcw;    // # pixels to next line.
 	while (srch--) {                               // Do each line.
+		clear_detail(pixels, srcw);
 		for (int cnt = srcw; cnt; cnt--) {
 			Write1(pixels, pix);
 		}
@@ -177,6 +226,7 @@ void Image_buffer8::fill_hline8(unsigned char pix, int srcw, int destx, int dest
 		return;
 	}
 	unsigned char* pixels = bits + desty * line_width + destx;
+	clear_detail(pixels, srcw);
 	std::memset(pixels, pix, srcw);
 }
 
@@ -330,6 +380,7 @@ void Image_buffer8::draw_line8(unsigned char val, int startx, int starty, int en
 	if (xform == nullptr) {
 		for (;;) {
 			*to = val;
+			clear_detail(to, 1);
 			// if last pixel was drawn, break out of loop before incrementing
 			// pointer to next pixel
 			if (to == end) {
@@ -343,6 +394,9 @@ void Image_buffer8::draw_line8(unsigned char val, int startx, int starty, int en
 		auto xf = *xform;
 		for (;;) {
 			*to = xf[*to];
+			if (hd) {
+				hd->transform(to, xf.colors);
+			}
 			if (to == end) {
 				break;
 			}
@@ -378,6 +432,7 @@ void Image_buffer8::copy8(
 	const uint8* from = src_pixels + srcy * src_width + srcx;
 	while (srch--) {
 		std::memcpy(to, from, srcw);
+		clear_detail(to, srcw);
 		from += src_width;
 		to += line_width;
 	}
@@ -399,6 +454,7 @@ void Image_buffer8::copy_hline8(
 	unsigned char*       to   = bits + desty * line_width + destx;
 	const unsigned char* from = src_pixels + srcx;
 	std::memcpy(to, from, srcw);
+	clear_detail(to, srcw);
 }
 
 /*
@@ -411,9 +467,8 @@ void Image_buffer8::copy_hline_translucent8(
 		int destx, int desty,
 		int                  first_translucent,    // Palette index of 1st trans. color.
 		int                  last_translucent,     // Index of last trans. color.
-		const Xform_palette* xforms                // Transformers.  Need same # as
-												   //   (last_translucent -
-												   //    first_translucent + 1).
+		const Xform_palette* xforms,               // One per translucent index.
+		bool clear_glass
 ) {
 	int srcx = 0;
 	// Constrain to window's space.
@@ -427,7 +482,12 @@ void Image_buffer8::copy_hline_translucent8(
 		unsigned char c = Read1(from);
 		if (c >= first_translucent && c <= last_translucent) {
 			// Use table to shift existing pixel.
+			if (hd) {
+				hd->transform(to, xforms[c - first_translucent].colors, clear_glass ? c : 0);
+			}
 			c = xforms[c - first_translucent][*to];
+		} else {
+			clear_detail(to, 1);
 		}
 		Write1(to, c);
 	}
@@ -438,11 +498,10 @@ void Image_buffer8::copy_hline_translucent8(
  */
 
 void Image_buffer8::fill_hline_translucent8(
-		unsigned char val,    // Ignored for this method.
+		unsigned char val,
 		int srcw, int destx, int desty,
-		const Xform_palette& xform    // Transform table.
+		const Xform_palette& xform, bool clear_glass
 ) {
-	ignore_unused_variable_warning(val);
 	int srcx = 0;
 	// Constrain to window's space.
 	if (!clip_x(srcx, srcw, destx, desty)) {
@@ -450,6 +509,9 @@ void Image_buffer8::fill_hline_translucent8(
 	}
 	unsigned char* pixels = bits + desty * line_width + destx;
 	while (srcw--) {
+		if (hd) {
+			hd->transform(pixels, xform.colors, clear_glass ? val : 0);
+		}
 		*pixels = xform[*pixels];
 		pixels++;
 	}
@@ -474,6 +536,9 @@ void Image_buffer8::fill_translucent8(
 	const int      to_next = line_width - srcw;    // # pixels to next line.
 	while (srch--) {                               // Do each line.
 		for (int cnt = srcw; cnt; cnt--, pixels++) {
+			if (hd) {
+				hd->transform(pixels, xform.colors);
+			}
 			*pixels = xform[*pixels];
 		}
 		pixels += to_next;    // Get to start of next line.
@@ -504,6 +569,7 @@ void Image_buffer8::copy_transparent8(
 		for (int cnt = srcw; cnt; cnt--, to++) {
 			const int chr = Read1(from);
 			if (chr) {
+				clear_detail(to, 1);
 				*to = chr;
 			}
 		}
@@ -512,12 +578,37 @@ void Image_buffer8::copy_transparent8(
 	}
 }
 
+// Paint the sampled layer alone, including leading over a transformed pane.
+void Image_buffer8::paint_detail(int xoff, int yoff, const Hd_frame& frame) {
+	int sx = 0, sy = 0, w = frame.width, h = frame.height;
+	int x = xoff - frame.left, y = yoff - frame.above;
+	if (hd && !frame.samples.empty() && clip(sx, sy, w, h, x, y)) {
+		const auto* view = Hd_ice::View::current;
+		if (view && frame.cells.front().material() == Hd_cell::glacier) {
+			auto& ice = Hd_ice::cache();
+			ice.begin(frame, view->x + x - sx, view->y + y - sy, sx, sy, w);
+			for (int i = 0; i < h; ++i) {
+				const auto* row = ice.row(frame, sx, sy + i, view->x + x, view->y + y + i, w);
+				hd->paint_samples(bits + (y + i) * line_width + x, frame, (sy + i) * frame.width + sx, w, row);
+			}
+			return;
+		}
+		for (int i = 0; i < h; ++i) {
+			hd->paint_samples(bits + (y + i) * line_width + x, frame, (sy + i) * frame.width + sx, w);
+		}
+	}
+}
+
 // Slightly Optimized RLE Painter
-void Image_buffer8::paint_rle(int xoff, int yoff, const unsigned char* inptr) {
+void Image_buffer8::paint_rle(int xoff, int yoff, const unsigned char* inptr, const Hd_frame* detail) {
 	const uint8* in = inptr;
 	int          scanlen;
 	const int    right  = clipx + clipw;
 	const int    bottom = clipy + cliph;
+	const bool sampled = hd && detail && !detail->samples.empty();
+	if (sampled) {
+		paint_detail(xoff, yoff, *detail);
+	}
 
 	while ((scanlen = little_endian::Read2(in)) != 0) {
 		// Get length of scan line.
@@ -530,6 +621,16 @@ void Image_buffer8::paint_rle(int xoff, int yoff, const unsigned char* inptr) {
 		bool on_screen = true;
 		if (scanx >= right || scany >= bottom || scany < clipy || scanx + scanlen < clipx) {
 			on_screen = false;
+		}
+		if (hd && !sampled && on_screen) {
+			const int x = std::max(scanx, clipx);
+			const int n = std::min(scanx + scanlen, right) - x;
+			const auto* src = detail ? detail->span(x - xoff, scany - yoff, n) : nullptr;
+			hd->paint(bits + scany * line_width + x, src, n);
+		}
+		if (!glyphs.empty() && on_screen) {
+			const int x = std::max(scanx, clipx);
+			mark_glyph(bits + scany * line_width + x, std::min(scanx + scanlen, right) - x, glyph_kind);
 		}
 
 		if (!encoded) {    // Raw data?
@@ -686,6 +787,15 @@ void Image_buffer8::paint_rle_remapped(int xoff, int yoff, const unsigned char* 
 		bool on_screen = true;
 		if (scanx >= right || scany >= bottom || scany < clipy || scanx + scanlen < clipx) {
 			on_screen = false;
+		}
+		if ((hd || !glyphs.empty()) && on_screen) {
+			const int x = std::max(scanx, clipx);
+			const int w = std::min(scanx + scanlen, right) - x;
+			auto* dst = bits + scany * line_width + x;
+			mark_glyph(dst, w, glyph_kind);
+			if (hd) {
+				hd->clear(dst, w);
+			}
 		}
 
 		if (!encoded) {    // Raw data?

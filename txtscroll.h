@@ -25,6 +25,7 @@
 #include <vector>
 class Font;
 class Game_window;
+class Hd_rolls;
 class Shape;
 class Shape_file;
 class Palette;
@@ -36,6 +37,7 @@ private:
 	std::vector<std::string> lines;
 	bool                     translate_menu_chars;
 	void                     load_from_stream(std::istream& stream);
+	int show_line(Game_window* gwin, int left, int right, int y, int index, Hd_rolls* art);
 
 public:
 	// reading from legacy U7multiobject
@@ -44,7 +46,9 @@ public:
 	TextScroller(const std::string& text_content, std::shared_ptr<Font> font, Shape* shp, bool translate_menu_chars = false);
 	~TextScroller();
 
+	enum class Source { game, exult_credits, exult_quotes };
 	bool run(Game_window* gwin);
+	bool run(Game_window* gwin, Source source);
 	int  show_line(Game_window* gwin, int left, int right, int y, int index);
 
 	int get_count() const {
